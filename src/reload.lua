@@ -1,0 +1,3 @@
+---@meta _
+---@diagnostic disable: lowercase-global
+-- Nothing is hot-reloadable yet: networking state lives in ready.lua.

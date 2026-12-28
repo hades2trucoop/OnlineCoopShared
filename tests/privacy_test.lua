@@ -1,0 +1,5 @@
+local net=assert(load(files["net/net.lua"],"net","t",_G))()
+assert(net.redactLog("peer 192.0.2.3:27777")=="peer [address]:27777")
+assert(net.redactLog(string.rep("7",17).." connected")=="[id] connected")
+assert(net.redactLog("two\nlines")=="two lines")
+assert(net.redactLog("0.9.15 protocol 621")=="0.9.15 protocol 621")
