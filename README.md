@@ -61,7 +61,7 @@ This mod contains code created by Generative AI:
 - The majority of the mod's core logic was created by Generative AI.
 - Generative AI was used during bug fixing, for tests and to explain the game's codebase.
 - The mod does not contain portraits, textures, voice lines or music created by Generative AI. In the game it uses the art that is already installed with Hades II.
-- The mod's description and changelog were created by Generative AI. The icon is made of simple shapes and uses no artwork from the game.
+- The mod's icon, description and changelog were created by Generative AI. The icon uses no artwork from the game.
 - The following AI models were used: Claude (Anthropic) and GPT models (OpenAI).
 
 ## Credits

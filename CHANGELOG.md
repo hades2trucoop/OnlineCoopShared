@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.9.31]
+
+- New icon. Works together with 0.9.30.
+
 ## [0.9.30]
 
 First public version (protocol 623). Compared with OnlineCoop 0.1.10, which it is based on:
