@@ -1,0 +1,7 @@
+build/
+*.log
+*.sav
+*.bak
+*.obj
+*.lib
+*.exp
