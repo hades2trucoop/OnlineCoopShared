@@ -141,6 +141,7 @@ for _,drop in ipairs({0,0.2}) do for _,count in ipairs({2,3,4}) do
         p.MP_Avatar.shoot=p.oldShoot p.CurrentRun.CurrentRoom.Encounter=p.oldEnc p.ActiveEnemies[880]=nil
     end
     -- a trove, a Well and a stand: the same places for everyone, also when somebody lacks one of them
+    for _,p in ipairs(peers) do p.MP_Sync.extras=nil end -- (this fixture sets one room up several times)
     for i,p in ipairs(peers) do
         p.oldPoints=p.points p.places={} p.points={} for k=1,5 do p.points[k]=900+(k*i)%5+k*10*0 end
         p.points=({ {901,902,903,904,905},{905,903,901,902,904},{903,905,904,902,901},{902,901,905,904,903} })[i]
@@ -151,6 +152,15 @@ for _,drop in ipairs({0,0.2}) do for _,count in ipairs({2,3,4}) do
         assert(b.trove~=b.well and b.trove~=b.stand and b.stand~=b.well and b.sell~=b.trove,"two things on one spot")
         assert(b.left==5-2-(i~=2 and 1 or 0)-(i==3 and 1 or 0),"left "..b.left)
     end
+    -- once the host's word is there, everyone has what the host has, whatever their own save says
+    run(0.5)
+    local host for _,p in ipairs(peers) do if p.MP_Net.isHost() then host=p end end
+    assert(host)
+    for i,p in ipairs(peers) do if p~=host then
+        p.places={} p.points={901,902,903,904,905}
+        p.HandleSecretSpawns(p.CurrentRun)
+        for _,k in ipairs({"trove","well","stand","sell"}) do assert(p.places[k]==host.places[k],"extras "..i.." "..k.." "..tostring(p.places[k]).." "..tostring(host.places[k])) end
+    end end
     for i,p in ipairs(peers) do p.points=p.oldPoints p.places=nil end
     -- effects: weak is shared once, no echo, no boon of the receiver's; damage effects stay
     for _,p in ipairs(peers) do p.effects={} p.procs=0 p.unit.ActivationFinished=true end
@@ -252,6 +262,55 @@ for _,drop in ipairs({0,0.2}) do for _,count in ipairs({2,3,4}) do
     g.CurrentRun.MPTokens=1 run(0.2) press(g,"Use") run(8)
     assert(g.MP_Party.tokens()==0 and h.MP_Party.tokens()==1)
     press(g,"Attack3") assert(not g.MP_Gifts.isOpen() and not find(g,'{A3}  Close'))
+    -- everything bought: it stays a shop, for you and for the friends
+    for _,p in ipairs(peers) do p.CurrentRun.CurrentRoom.Store.SpawnedStoreItems={} end
+    for _,p in ipairs(peers) do assert(p.MP_Gifts.inShop(),"trading gone once all is sold") end
+    -- trading never depends on who has fallen, or on carrying a token
+    do local P,k=g.MP_Party,g.MP_Gifts
+        local ps,pf,pt,pu,used=P.standing,P.fallen,P.tokens,P.useToken,0
+        P.useToken=function() used=used+1 return true end
+        for _,who in ipairs({"standing","fallen"}) do for n=0,1 do
+            P.standing=function() return who=="standing" and {1} or {} end P.fallen=function() return who=="fallen" and {1} or {} end
+            P.tokens=function() return n end
+            k.close() run(0.3) k.tick() assert(k.offer,"no trading: "..who..", tokens "..n)
+            press(g,"SpecialInteract") assert(k.isOpen(),"menu stays shut: "..who..", tokens "..n)
+            g.GameState.Resources.Money=150 local had=150
+            press(g,"Gift") assert(g.GameState.Resources.Money<had,"no gold given: "..who..n.." had "..tostring(had)) assert(used==0 and not P.reviving(),"giving gold revived somebody")
+            press(g,"Attack3") assert(not k.isOpen())
+        end end
+        P.standing,P.fallen,P.tokens,P.useToken=ps,pf,pt,pu run(8) g.GameState.Resources.Money,h.GameState.Resources.Money=150,250
+        -- who has fallen gives nothing away, but the others still see them in the shop
+        P.down={at=0} k.tick() assert(k.inShop() and not k.offer and not k.give(1,"gold"),"a fallen player gave gold") P.down=nil
+    end
+    -- the seats' dice for boons lie far apart
+    do local st=g.MP_Sync local a,b,c=st.hashText("k|P1"),st.hashText("k|P2"),st.hashText("k|P3")
+        assert(b-a==1 and math.abs(st.stir(a)-st.stir(b))>1000000 and math.abs(st.stir(b)-st.stir(c))>1000000,"neighbouring dice") end
+    -- the same god's boon: no two players get the same three while others are left
+    do
+        local five={"A","B","C","D","E"}
+        for n=1,60 do
+            local seen={}
+            for i,p in ipairs(peers) do
+                p.config.PreferDifferentBoons=false
+                p.CurrentRun.CurrentRoom.MPOffers=100+n
+                local x=1 local rng={Seed=function(_,v) x=v%2147483647 end,Random=function(_,a,b) x=x*48271%2147483647 return a and b and a+x%(b-a+1) or a and 1+x%a or x/2147483647 end}
+                local old,oi=p.GetGlobalRng,p.RandomInt p.GetGlobalRng=function() return rng end p.RandomInt=function(a,b) return rng:Random(a,b) end
+                local loot={Name="ZeusUpgrade",GodLoot=true}
+                p.MP_Sync.offerRoll(function(l) local left={} for k,v in ipairs(five) do left[k]=v end l.UpgradeOptions={}
+                    for k=1,3 do l.UpgradeOptions[k]={ItemName=table.remove(left,rng:Random(#left)),Rarity="Common"} end end,loot)
+                p.GetGlobalRng,p.RandomInt=old,oi
+                local set=p.MP_Sync.offerSet(loot) assert(not seen[set],"the same three boons: "..set) seen[set]=true
+            end
+        end
+    end
+    -- enemies held asleep wake, whatever became of the room's own threads
+    do
+        local st,woken=h.MP_Sync,0 local old,hold=st.asleep,true st.asleep=function() return hold end
+        table.insert(st.sleepers,{room=h.CurrentRun.CurrentRoom,from=h.rom.socket and h.rom.socket.gettime() or h.MP_Net.now(),u={Name="Turtle"},base=function(u,a) assert(u.Name=="Turtle" and a==7) woken=woken+1 end,args={7,n=1}})
+        st.wake() assert(woken==0 and #st.sleepers==1,"woke too early") hold=false st.wake() st.wake() assert(woken==1 and #st.sleepers==0,"never woke") st.asleep=old
+    end
+    -- one player's slow motion doesn't stop the fight for the others
+    assert(g.MP_Sync.keepsTime("PlayerArmorBreak") and h.MP_Sync.keepsTime("LastStand") and not g.MP_Sync.keepsTime("WeaponHit"),"slow motion")
     -- a friend who never answers: it comes back
     local answer=h.MP_Net.sendEvent
     table.insert(g.CurrentRun.MPGifts,{id="2.77",to=1,name="Nobody",k="gold",a=50}) run(40)
@@ -266,6 +325,14 @@ for _,drop in ipairs({0,0.2}) do for _,count in ipairs({2,3,4}) do
     assert(h.CurrentRun.MPStats.damage==30 and h.CurrentRun.MPStats.boss==30 and h.CurrentRun.MPStats.taken==15)
     run(5)
     assert(g.CurrentRun.MPTally.P1.damage==30)
+    -- the charge a script lights on her goes out for friends too, every part of it
+    do local gone,frac={},1 local st,cf=g.StopAnimation,h.GetWeaponChargeFraction
+        g.StopAnimation=function(x) for _,n in pairs(x.Names or {x.Name}) do gone[n]=(gone[n] or 0)+1 end end h.GetWeaponChargeFraction=function() return frac end
+        h.MP_Avatar.effect({Name="StaffBoltCharge",DestinationId=h.CurrentRun.Hero.ObjectId}) run(6)
+        assert(not gone.StaffBoltChargeLoop,"put out while still charging") frac=0 run(6)
+        assert(gone.StaffBoltCharge and gone.StaffBoltChargeLoop and gone.StaffBoltChargeLight and gone.StaffBoltChargeAddLoop,"white ball stays")
+        local w,all=h.MP_Avatar.windupOf("DaggerCharge_Zeus") assert(w=="WeaponDagger5" and all[5]=="DaggerChargeLoop_Zeus" and not h.MP_Avatar.windupOf("StaffOrbGlow"))
+        g.StopAnimation,h.GetWeaponChargeFraction=st,cf end
     -- on the largest bosses a friend's hit sparks where it landed
     do local made={} g.CreateAnimation=function(a) made[#made+1]=a end
         h.unit.DamagedFxAtImpactLocation,g.unit.DamagedFxAtImpactLocation=true,true h.unit.Health=30 g.unit.Health=30

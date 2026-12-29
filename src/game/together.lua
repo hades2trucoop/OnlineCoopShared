@@ -5,6 +5,7 @@ local T = {}
 MP_Together = T
 
 local net = MP_Net
+local clock = (rom.socket or require("socket")).gettime
 local function S() return MP_Sync end
 local function L() return MP_Sync.own end
 local function shared() return S().route.runId ~= nil and L().online() and L().inRun() end
@@ -99,6 +100,73 @@ function T.onTrove(from, m)
 	if switch.TextAnchorId then pcall(DestroyTextBox, { Id = switch.TextAnchorId }) end
 	S().notify(L().playerName(from) .. " opened a trove - fight together")
 	thread(StartChallengeEncounter, switch)
+end
+
+-- ------------------------------------------------------- locked trapdoors
+-- Oceanus locks some exits until a small fight beside them is won (AttemptUseDoor,
+-- RoomLogic.lua:762-803). Every world fought its own, whenever its player got to
+-- it. Now whoever tries the lock starts that fight for everyone, and the door
+-- opens for all.
+
+T.LOCK_WAIT = 20
+
+local function lockedDoor(id)
+	for _, door in pairs(MapState and MapState.OfferedExitDoors or {}) do
+		if type(door) == "table" and door.ObjectId == id then return door end
+	end
+end
+
+function T.lockReady(door)
+	return type(door) == "table" and door.EncounterCost ~= nil and door.ReadyToUse and not door.EncounterCostStarted and not door.InUse
+		and not here().Leaving and not MP_Party.down
+		and (type(CheckRoomExitsReady) ~= "function" or CheckRoomExitsReady(here()) == true)
+		and next(here().ActiveEncounters or {}) == nil
+end
+
+-- This player's try on a door: true when it is a lock to be fought open here.
+function T.tryLock(door)
+	if type(door) ~= "table" or door.EncounterCost == nil or not shared() then return false end
+	if S().exitFor(L().depth()) and not door.EncounterCostStarted then
+		door.EncounterCost = nil -- the party goes through it already
+		return false
+	end
+	if not T.lockReady(door) then return door.EncounterCostStarted == true end
+	if not T.lock or T.lock.door ~= door or T.lock.room ~= here() then T.lock = { door = door, room = here() } end
+	return true
+end
+
+-- The fight as it starts: mine is told to the others, a friend's replaces what was rolled here.
+function T.lockFight(enc)
+	local lock = T.lock
+	if not lock or type(enc) ~= "table" or lock.room ~= here() or enc.Name ~= lock.door.EncounterCost or enc.MPHost then return end
+	T.lock = nil
+	local spec = lock.spec
+	if spec then
+		S().applyComposition(enc, spec)
+	else
+		spec = S().encounterSpec(enc)
+		if net.isActive() then
+			local m = { e = "lock", rk = L().roomKey(here()), id = lock.door.ObjectId }
+			for k, v in pairs(spec) do m[k] = v end
+			L().send(m)
+		end
+	end
+	enc.MPHost = { key = L().roomKey(here()) .. ":lock:" .. tostring(lock.door.ObjectId), prefix = "lock" .. tostring(lock.door.ObjectId) .. "/",
+		cr = spec.cr, sm = spec.sm }
+end
+
+function T.onLock(from, m)
+	if not shared() or m.rk ~= L().roomKey(here()) or MP_Party.down then return end
+	local room, door = here(), lockedDoor(m.id)
+	if not door or door.EncounterCost == nil or door.EncounterCostStarted then return end
+	S().notify(L().playerName(from) .. " tried a locked door - fight together")
+	thread(function()
+		local t = clock()
+		while here() == room and door.EncounterCost ~= nil and not T.lockReady(door) and clock() - t < T.LOCK_WAIT do wait(0.1) end
+		if here() ~= room or not T.lockReady(door) then return end
+		T.lock = { door = door, room = room, spec = m }
+		AttemptUseDoor(door, { MPLock = true })
+	end)
 end
 
 -- -------------------------------------------------------------- Chaos gate
@@ -209,6 +277,12 @@ end
 local KINDS = { IsWellShopEligible = 1, IsSurfaceShopEligible = 1, IsSellTraitShopEligible = 3, IsMetaRewardStandEligible = 4 }
 local TROVE = 2
 
+-- The next spot drawn is for this kind, if it is to stand here.
+function T.chose(name, ok)
+	if T.placing and KINDS[name] then T.placing.kind = ok and KINDS[name] or TROVE end
+	return ok
+end
+
 function T.spots(ids, kind)
 	local p = T.placing
 	local list = p.lists[ids]
@@ -271,11 +345,23 @@ function T.tick()
 	S().guard("sharedGateTick", T.gateTick)
 end
 
-T.events = { cocoon = T.onCocoon, trove = T.onTrove, gate = T.onGate, god = T.onGod }
+T.events = { cocoon = T.onCocoon, trove = T.onTrove, gate = T.onGate, god = T.onGod, lock = T.onLock }
 
 function T.install(hook)
 	hook("SetupArachneCombatEncounter", T.placeCocoons)
 	hook("StartChallengeEncounter", T.startTrove)
+	hook("StartEncounter", function(base, run, room, enc, ...)
+		S().guard("lockFight", T.lockFight, enc)
+		return base(run, room, enc, ...)
+	end)
+	-- which exits are locked is the same for all: no dice of one's own here
+	hook("CheckExitPreUnlock", function(base, ...)
+		S().encGen = S().encGen + 1
+		local res = table.pack(pcall(base, ...))
+		S().encGen = S().encGen - 1
+		if not res[1] then error(res[2], 0) end
+		return table.unpack(res, 2, res.n)
+	end)
 	hook("HandleSecretSpawns", T.secrets)
 	hook("CreateProjectileFromUnit", function(base, args, ...) S().guard("godShot", T.godShot, args) return base(args, ...) end)
 	hook("CreateAnimation", function(base, args, ...) S().guard("godSign", T.godSign, args) return base(args, ...) end)
@@ -284,9 +370,7 @@ function T.install(hook)
 	hook("GetRandomValue", T.drawKind)
 	for name, kind in pairs(KINDS) do
 		hook(name, function(base, ...)
-			local ok = base(...)
-			if T.placing then T.placing.kind = ok and kind or TROVE end
-			return ok
+			return T.chose(name, base(...))
 		end)
 	end
 end

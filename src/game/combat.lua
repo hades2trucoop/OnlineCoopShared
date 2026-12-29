@@ -69,11 +69,11 @@ end
 -- The game never marks a helper as arrived: its AI starts only when it stands.
 local function awake(u) return u.ActivationFinished or u.MPHelper~=nil end
 local function active(u)
-    return u and u.CombatKey and MP_Sync.route.runId and net.isActive()
+    return u and not u.IsDead and u.CombatKey and MP_Sync.route.runId and net.isActive()
         and (u.MPReg == MP_Sync.room.key or helping(u)) and config.SharedCombat ~= false
         and not (u.Name == "Guard" and u.MPWave and u.MPSpawnKey and not u.IsElite and not u.IsBoss
             and MP_Guard.supported and config.SharedGuards ~= false and config.ShareEnemyDamage ~= false)
-        and not u.IsDead and not u.MPKillSent and not u.MPRemoteKill
+        and not u.MPKillSent and not u.MPRemoteKill
         and not u.IsAlly and not u.Charmed and not u.IsPolymorphed and not u.InTransition
 end
 
@@ -1274,6 +1274,18 @@ function C.turn(u,a,exact)
     u.TurnOff=u.TurnOff or t
     if t-u.TurnOff>0.35 then SetAngle({Id=id,Angle=a}) u.TurnOff=nil end -- this one can't turn by itself
 end
+-- Its own attack carries it along here at once, while the spot it is held to is
+-- the host's from a moment ago. Being a little ahead on the same way is right:
+-- pulling it back each time made it stutter through every dash.
+function C.ahead(u,m,dx,dy)
+    if not (finite(m.vx) and finite(m.vy)) then return dx,dy end
+    local v=math.sqrt(m.vx*m.vx+m.vy*m.vy)
+    if v<60 then return dx,dy end
+    local ux,uy=m.vx/v,m.vy/v
+    local along=dx*ux+dy*uy
+    if along<0 and -along<math.min(160,v*(u.IsBoss and 0.12 or 0.2)+6) then return dx-along*ux,dy-along*uy end
+    return dx,dy
+end
 local function place(u,m,exact)
     if scripted(u) then return end
     local id=u.ObjectId
@@ -1282,9 +1294,10 @@ local function place(u,m,exact)
     local x,y,a=m.x,m.y,m.a
     if not exact then x,y,a=C.between(m,u.CombatHostAt,u.IsBoss and 0.07 or 0.1) end
     local dx,dy = x-p.X,y-p.Y
+    if not exact and not m.hid then dx,dy=C.ahead(u,m,dx,dy) end
     local d = dx*dx+dy*dy
     if not exact and not u.IsBoss then C.halt(u,m) end
-    if d > ((exact or not u.MPStill) and 1 or 36) and not u.ImmuneToDisplacement and not u.IsStationary then
+    if d > ((exact or not u.MPStill or (m.vx or 0)~=0 or (m.vy or 0)~=0) and (C.pull and 0.05 or 1) or 36) and not u.ImmuneToDisplacement and not u.IsStationary then
         -- Spread large walking corrections over several game ticks.
         -- Preserve exact wind-up positions for attack telegraphs.
         local k
@@ -1292,7 +1305,7 @@ local function place(u,m,exact)
             k=(exact or d>90000) and 1 or C.pull or 0.45
         else
             -- underground, or gone somewhere else at once: no sliding there
-            k=(m.hid or (d>90000 and m.vx==0 and m.vy==0)) and 1 or math.min(exact and 1 or C.pull or 0.45,(C.pull and 48 or 96)/math.sqrt(d))
+            k=(m.hid or (d>90000 and m.vx==0 and m.vy==0)) and 1 or math.min(exact and 1 or C.pull or 0.45,(C.pull and 48*C.beat or 96)/math.sqrt(d))
         end
         Teleport({Id=id,OffsetX=p.X+dx*k,OffsetY=p.Y+dy*k})
     end
@@ -1635,7 +1648,10 @@ end
 function C.glide()
     local room=MP_Sync.room
     if net.isHost() or not net.isActive() or not room.combatUnits then return end
-    C.glided,C.pull=now(),0.27
+    -- as strong per second whatever the picture rate (0.27 at sixty a second)
+    local t=now()
+    local beat=math.max(0.05,math.min(3,(t-(C.glided or t-1/60))*60))
+    C.glided,C.beat,C.pull=t,beat,1-0.73^beat
     for _,u in pairs(room.combatUnits) do
         if active(u) and awake(u) and u.CombatPose and fresh(u) and sameStage(u,u.CombatPose) then
             place(u,u.CombatPose,false)

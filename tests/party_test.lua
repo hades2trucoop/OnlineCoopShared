@@ -217,6 +217,18 @@ for _,count in ipairs({2,3,4}) do
         assert(not h.MP_Party.down and g.MP_Party.tokens()+peers[3].MP_Party.tokens()==1)
         h.Kill(h.CurrentRun.Hero,{AttackerName="Guard",DamageAmount=5}) run(2.5)
     end
+    -- A fallen spectator receives the Trial win while allies return home.
+    local party=h.MP_Party
+    local standing=party.standing
+    party.standing=function() return {} end
+    h.CurrentRun.ActiveBounty="A"
+    party.down.trialWon="A"
+    run(3)
+    assert(h.killed==0 and party.down,"wipe during Trial victory presentation")
+    party.down.trialWon=nil
+    h.CurrentRun.ActiveBounty=nil
+    party.standing=standing
+    run(0.2)
     -- the last one standing dies: everybody's run ends
     for i=2,count do peers[i].Kill(peers[i].CurrentRun.Hero,{AttackerName="Guard",DamageAmount=5}) run(0.2) end
     run(5)

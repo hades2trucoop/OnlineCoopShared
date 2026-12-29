@@ -16,18 +16,24 @@ G.GIVE_UP = 25
 
 local function gold() return GetResourceAmount and GetResourceAmount("Money") or 0 end
 
+-- What is bought leaves the game's list (StoreLogic.lua:379): once wares were
+-- out, it stays a shop, also when everything is sold.
 function G.inShop()
 	local room = CurrentRun and CurrentRun.CurrentRoom
-	return S().route.runId and L().inRun() and net.isActive() and room and not room.Leaving and room.Store and room.Store.SpawnedStoreItems
-		and next(room.Store.SpawnedStoreItems) ~= nil and not CurrentRun.Hero.IsDead and not MP_Party.down and not L().settingUp() or false
+	local wares = room and room.Store and room.Store.SpawnedStoreItems
+	if wares and next(wares) ~= nil then room.MPShop = true end
+	return S().route.runId and L().inRun() and net.isActive() and room and not room.Leaving and wares
+		and room.MPShop and (MP_Party.down or not CurrentRun.Hero.IsDead) and not L().settingUp() or false
 end
 
--- friends standing in the same shop
+-- Friends in the same shop, fallen or not. (Who has fallen gives nothing away.)
 function G.friends()
 	local list = {}
-	for _, slot in ipairs(MP_Party.standing()) do
-		local r = S().remote[slot]
-		if r.sh and r.dp == L().depth() then list[#list + 1] = slot end
+	for _, all in ipairs({ MP_Party.standing(), MP_Party.fallen() }) do
+		for _, slot in ipairs(all) do
+			local r = S().remote[slot]
+			if r and r.sh and r.dp == L().depth() then list[#list + 1] = slot end
+		end
 	end
 	return list
 end
@@ -53,11 +59,12 @@ end
 
 function G.give(to, kind)
 	local n = kind == "token" and 1 or G.amount()
-	if n < 1 or (kind == "token" and MP_Party.tokens() < 1) then return false end
+	if MP_Party.down or n < 1 or (kind == "token" and MP_Party.tokens() < 1) then return false end
 	local ok = false
 	for _, slot in ipairs(G.friends()) do if slot == to then ok = true end end
 	if not ok or not G.inShop() then return false end
 	if kind == "token" then
+		if S().remote[to].dn then S().notify(L().playerName(to) .. " has fallen: use the token to revive them") return false end
 		if (S().remote[to].tk or 0) > 0 then S().notify(L().playerName(to) .. " already has a Revive Token") return false end
 		CurrentRun.MPTokens = MP_Party.tokens() - 1
 	elseif not SpendResource("Money", n, "OnlineCoopGift") then
@@ -178,16 +185,35 @@ function G.paint(list)
 	p.text(0, h / 2 - 28, table.concat(parts, "      "), 15, MP_Panel.mint)
 end
 
+-- Why there is nothing to trade in a shop with friends, for the log.
+function G.explain(t)
+	local room = CurrentRun and CurrentRun.CurrentRoom
+	if G.offer or not room or not room.Store or not L().inRun() or L().settingUp() then G.whyAt = nil return end
+	G.whyAt = G.whyAt or t
+	if t - G.whyAt < 4 or G.whyRoom == room then return end
+	G.whyRoom = room
+	local parts = {}
+	if not G.inShop() then parts[1] = "not in the shop here (wares " .. tostring(room.Store.SpawnedStoreItems and #room.Store.SpawnedStoreItems) .. ")" end
+	for name in pairs(ActiveScreens or {}) do parts[#parts + 1] = "screen " .. tostring(name) end
+	for slot, r in pairs(S().remote) do
+		if net.players[slot] then
+			parts[#parts + 1] = ("%s: shop %s, room %s of %s, run %s"):format(L().playerName(slot), tostring(r.sh), tostring(r.dp), tostring(L().depth()), tostring(r.fr == L().runTag()))
+		end
+	end
+	S().logLine("No trading in " .. tostring(room.Name) .. ": " .. table.concat(parts, "; "))
+end
+
 function G.tick()
 	local t = clock()
 	S().guard("gifts", G.pending, t)
 	local next_, give, token, back = MP_Panel.pressed("gift", "SpecialInteract"), MP_Panel.pressed("gift", "Gift"), MP_Panel.pressed("gift", "Use"), MP_Panel.pressed("gift", "Attack3")
-	local list = G.inShop() and not next(ActiveScreens or {}) and G.friends() or {}
-	G.offer = #list > 0 and #MP_Party.fallen() == 0
+	local list = not MP_Party.down and G.inShop() and not next(ActiveScreens or {}) and G.friends() or {}
+	G.offer = #list > 0
+	S().guard("whyNoTrade", G.explain, t)
 	if not G.offer then G.close() return end
 	if not menu then
 		-- not while the button means something else to whoever stands there
-		if next_ and not (SessionMapState and SessionMapState.ActiveUseTarget) then
+		if next_ and not MP_Party.reviving() and not (SessionMapState and SessionMapState.ActiveUseTarget) then
 			menu = { slot = list[1] }
 			block(true)
 			S().guard("giftArms", MP_Party.disarm, true) -- the attack buttons choose the amount

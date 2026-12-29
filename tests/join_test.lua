@@ -302,6 +302,7 @@ local extra=[[
     function AddTimerBlock() end
     function RemoveTimerBlock() end
     function GetRunDepth(r) return 1+#r.RoomHistory end
+    function HandleEncounterPreSpawns(enc,fn) return fn(enc) end
     function StartRoom(run,room) entered[#entered+1]={room=room.Name,party=MP_Sync.partySize(),d=GetRunDepth(run)} end
     function DoUnlockRoomExits() unlocked=unlocked+1 end
     function RestoreUnlockRoomExits(run,room) restored[#restored+1]=room.Name DoUnlockRoomExits(run,room) end
@@ -337,8 +338,8 @@ local extra=[[
     function DestroyDoorRewardPresenation() end
     function RefreshUseButton() end
     function CheckRoomExitsReady() return exitsOk end
-    function CheckSpecialDoorRequirement() end
-    function AttemptUseDoor(door) if door.InUse then return end door.InUse=true used[#used+1]=door.ObjectId LeaveRoom(CurrentRun,door) end
+    function CheckSpecialDoorRequirement(door) if door and door.HealthCost and CurrentRun.Hero.Health<=door.HealthCost then return "ExitBlockedByHealthReq" end end
+    function AttemptUseDoor(door) if door.InUse then return end if door.HealthCost and CurrentRun.Hero.Health<=door.HealthCost then refused=(refused or 0)+1 return end door.InUse=true used[#used+1]=door.ObjectId LeaveRoom(CurrentRun,door) end
     function LeaveRoom(run,door) run.CurrentRoom.Leaving=true end
     function OnWeaponCharging(a) charging=a[1] end
     fx={} anyFx="AxeSwipe1"
@@ -582,6 +583,59 @@ do
         h.MP_Sync.sendDoors() h.MP_Sync.onRoomCleared() g.MP_Sync.onRoomCleared() step(20)
         return h,g,h.MapState.OfferedExitDoors,g.MapState.OfferedExitDoors
     end
+    do
+        local h,g=start()
+        local sync=g.MP_Sync
+        local room=g.CurrentRun.CurrentRoom
+        local spots={["wave#1.1"]=true}
+        sync.spots[sync.room.key]=spots
+        local function pending(inline)
+            return coroutine.create(function()
+                if inline then
+                    sync.entry={thread=coroutine.running(),room=room,stage="StartRoom",start=now,report=now+4}
+                end
+                sync.awaitSpot("wave#1.2",room.Encounter)
+                sync.awaitSpot("wave#1.3",room.Encounter)
+            end)
+        end
+        local loading,parallel=pending(true),pending(false)
+        for i=1,20 do
+            local host=sync.remote[1]
+            host.t=now
+            for _,co in ipairs({loading,parallel}) do
+                if coroutine.status(co)~="dead" then assert(coroutine.resume(co)) end
+            end
+            if i==1 then assert(coroutine.status(loading)=="suspended","expected missing host spawn") end
+            now=now+0.03
+        end
+        assert(coroutine.status(loading)=="dead","inline spawn budget exceeded")
+        assert(coroutine.status(parallel)=="suspended","parallel wave released early")
+        spots["wave#1.2"],spots["wave#1.3"]=true,true
+        assert(coroutine.resume(parallel))
+        assert(coroutine.status(parallel)=="dead")
+        sync.entry=nil
+        -- The room tracker was already gone when the guest was still placing enemies.
+        spots["wave#1.2"],spots["wave#1.3"]=nil,nil
+        local pre=coroutine.create(function()
+            g.HandleEncounterPreSpawns(room.Encounter,function(enc)
+                sync.awaitSpot("wave#1.2",enc)
+                sync.awaitSpot("wave#1.3",enc)
+            end)
+            -- Next regular wave on the same thread still needs the host.
+            spots.done=true
+            sync.awaitSpot("wave#1.2",room.Encounter)
+        end)
+        for i=1,20 do
+            sync.remote[1].t=now
+            assert(coroutine.resume(pre))
+            now=now+0.03
+        end
+        assert(spots.done,"F_Combat05 pre-spawns blocked on missing host position")
+        assert(coroutine.status(pre)=="suspended","pre-spawn deadline leaked into combat")
+        spots["wave#1.2"]=true
+        assert(coroutine.resume(pre) and coroutine.status(pre)=="dead")
+
+    end
     local secs=function(s) step(math.ceil(s/0.05)) end
     do
         local h,g,hd,gd=start()
@@ -659,7 +713,26 @@ do
     h,g,hd,gd=start()
     hd[12].HealthCost,gd[12].HealthCost=25,25
     g.CurrentRun.Hero.Health=20 step(20)
-    h.AttemptUseDoor(hd[12]) step(10) assert(not (h.MP_Sync.vote and h.MP_Sync.vote.by[1]),"a friend can't pay")
+    -- a friend can't pay: the vote fails for everyone, nobody pays, and all vote again
+    h.CurrentRun.Hero.Health=80
+    h.AttemptUseDoor(hd[12]) step(12)
+    for _,p in ipairs({h,g}) do assert(p.MP_Sync.voteText()=="P2 can't pay for the gate - vote again","gate text "..tostring(p.MP_Sync.voteText())) end
+    assert(h.MP_Sync.vote.count==0 and not h.MP_Sync.isReady(1) and #h.used==0 and h.CurrentRun.Hero.Health==80 and hd[12].HealthCost==25,"votes not cleared")
+    h.AttemptUseDoor(hd[12]) step(12) assert(h.MP_Sync.vote.count==0,"the gate still takes votes")
+    g.AttemptUseDoor(gd[12]) step(12) assert(g.refused==1 and h.MP_Sync.vote.count==0,"too poor for the gate: the game's own word")
+    g.AttemptUseDoor(gd[11]) step(12) assert(g.MP_Sync.voteText()=="Route vote - 1 of 2",tostring(g.MP_Sync.voteText())) secs(20) assert(#h.used==0,"one vote took both")
+    h.AttemptUseDoor(hd[11]) secs(30) assert(h.used[1]==11 and g.used[1]==11 and #h.used==1,"the other door, unpaid")
+    -- healed in the meantime: now both can go, and both pay
+    h,g,hd,gd=start()
+    hd[12].HealthCost,gd[12].HealthCost=25,25 h.CurrentRun.Hero.Health,g.CurrentRun.Hero.Health=80,20 step(20)
+    h.AttemptUseDoor(hd[12]) step(20) assert(h.MP_Sync.vote.count==0) g.CurrentRun.Hero.Health=60 step(20) h.AttemptUseDoor(hd[12]) step(20) assert(h.MP_Sync.vote.count==1,"all can pay now")
+    g.AttemptUseDoor(gd[12]) secs(30) assert(h.used[1]==12 and g.used[1]==12 and gd[12].HealthCost==25,"healed, but no way in")
+    -- each world has its own price
+    h,g,hd,gd=start()
+    hd[12].HealthCost,gd[12].HealthCost=25,40 h.CurrentRun.Hero.Health,g.CurrentRun.Hero.Health=80,30 step(20)
+    h.AttemptUseDoor(hd[12]) step(20) assert(h.MP_Sync.vote.count==0 and h.MP_Sync.voteText():find("vote again"),"the friend's own price")
+    -- no vote: the host doesn't take a friend along who can't pay
+    h.config.RouteVote=false h.MP_Sync.vote=nil h.AttemptUseDoor(hd[12]) secs(5) assert(#h.used==0,"without a vote")
     h,g,hd,gd=start()
     hd[12].HealthCost,gd[12].HealthCost=25,25 h.CurrentRun.Hero.Health,g.CurrentRun.Hero.Health=80,80 step(20)
     g.AttemptUseDoor(gd[12]) step(30) h.AttemptUseDoor(hd[12])
@@ -729,8 +802,16 @@ do
     local A,B,C={},{},{}
     local function by(...) local t={} for i,x in pairs({...}) do t[i]={door=x} end return {by=t,d=1} end
     assert(S.voteWinner(by(A,B,B))==B)
+    do -- three voters, one too poor: it fails as soon as the others have chosen the gate, not before, and not when another door leads
+        local cp,ct=S.canPay,S.cantPayText S.canPay=function(slot,d) return d~=C or slot~=3 end S.cantPayText=function(d) return d==C and "P3 can't pay for the gate" end
+        local cd=S.cantPay S.cantPay=function(d) return d==C and {3} or {} end
+        local function v(a,b,c) return {here={},by={a and {door=a},b and {door=b},c and {door=c}}} end
+        assert(not S.gateFails({here={},by={[1]={door=C}}},{1,2,3}),"too early") assert(S.gateFails({here={},by={[1]={door=C},[2]={door=C}}},{1,2,3})=="P3 can't pay for the gate - vote again")
+        assert(not S.gateFails({here={},by={[1]={door=C},[2]={door=A}}},{1,2,3}),"one vote is still to come") assert(not S.gateFails({here={},by={[1]={door=C},[2]={door=A},[3]={door=A}}},{1,2,3}),"the other door has more")
+        S.canPay,S.cantPayText,S.cantPay=cp,ct,cd S.gateShut=nil end
     local w,t for lot,door in ipairs({A,B}) do S.lot=function() return lot end w,t=S.voteWinner(by(A,B,B,A)) assert(w==door and t) end
     w,t=S.voteWinner(by(C,B,B,A)) assert(w==B and not t)
+    A.HealthCost=1e9 w,t=S.voteWinner(by(A,A,B)) assert(w==B and not t,"two votes for a gate that not everyone can pay") assert(S.voteWinner(by(A,A))==nil) A.HealthCost=nil
     S.lot=nil S.lot=function(n) assert(n==3) return 3 end assert(S.voteWinner(by(A,B,C))==C)
 end
 -- any player picks the door, everyone goes through it

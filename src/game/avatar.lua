@@ -122,6 +122,7 @@ function A.fired(args)
 	if args.name == "WeaponSprint" then return end -- drawn as running fast
 	A.release(args.name)
 	A.firedAt[args.name], A.windingUp[args.name] = now(), nil
+	A.lastFired = { name = args.name, t = now() }
 	local anim = graphic(args.name, "FireGraphic")
 	-- as this player's boons and aspect have made it
 	local fx = graphic(args.name, "FireFx")
@@ -260,7 +261,22 @@ function A.release(weapon)
 	if not h or h.w ~= weapon then return end
 	A.held = nil
 	if h.sent then net.sendEvent({ e = "aim", off = true, m = MP_Sync.mapName }) end
-	if h.markX then net.sendEvent({ e = "mark", off = true, m = MP_Sync.mapName }) end
+	if h.markX then
+		net.sendEvent({ e = "mark", off = true, m = MP_Sync.mapName })
+		A.aimed = { x = h.markX, y = h.markY, t = now() }
+	end
+end
+
+-- Shots that go off where they were aimed (DetonateAtTarget, PlayerProjectiles.sjson):
+-- Hestia's and Dionysus' thrown casts and the like. A friend's copy has to be
+-- told the spot, or it goes off at their feet.
+local toTarget = {}
+local function goesOffAtTarget(name)
+	if toTarget[name] == nil then
+		local ok, v = pcall(GetBaseDataValue, { Type = "Projectile", Name = name, Property = "DetonateAtTarget" })
+		toTarget[name] = ok and v == true
+	end
+	return toTarget[name]
 end
 
 -- Wind-up effects the engine ends at once unless that very weapon is being
@@ -271,6 +287,41 @@ A.CHARGE_OF = { StaffBoltCharge = "WeaponStaffBall", StaffBoltChargeLight = "Wea
 	DaggerChargeLight = "WeaponDagger5", LobCharge = "WeaponLobSpecial", LobChargeFx = "WeaponLobSpecial",
 	LobChargeFxGroundGlow = "WeaponLobSpecial", ShieldCharge = "WeaponDagger5", ShieldChargedLoop = "WeaponDagger5",
 	CastFireBallCharge = "WeaponCastProjectile", CastFireBallChargeLoop = "WeaponCastProjectile" }
+-- They go on into loops of their own under other names, and light more beside
+-- them. The engine takes all of those off its own player; for a friend's body
+-- every one has to be named, or it stays: a white ball at the hand with the staff.
+local LOOPS = { StaffBoltCharge = { "StaffBoltChargeLight", "StaffBoltChargeAdd", "StaffBoltChargeAddLoop", "StaffBoltChargeLoop" },
+	DaggerCharge = { "DaggerChargeLight", "DaggerChargeAdd", "DaggerChargeAddLoop", "DaggerChargeLoop" },
+	CastFireBallCharge = { "CastFireBallChargeLoop" }, ShieldCharge = { "ShieldChargedLoop" } }
+function A.windupOf(name) -- the weapon it lasts with, and all it consists of
+	local base, god = name, ""
+	if not A.CHARGE_OF[base] then base, god = name:match("^(.-)(_%a+)$") end
+	if not base or not A.CHARGE_OF[base] then return nil end
+	local all = { name }
+	for _, n in ipairs(LOOPS[base] or {}) do all[#all + 1] = n .. god end
+	return A.CHARGE_OF[base], all
+end
+function A.endWindup(g, name)
+	local _, all = A.windupOf(name)
+	StopAnimation({ Name = not all and name or nil, Names = all, DestinationId = g.id, PreventChain = true })
+end
+-- The game's scripts light them too (a charged special). Nobody says when the
+-- engine puts that out, so it is watched here.
+A.lasting = {}
+function A.tickWindups(t)
+	for name, x in pairs(A.lasting) do
+		local ok, f = pcall(GetWeaponChargeFraction, { Name = x.w })
+		f = ok and tonumber(f) or 0
+		if f > 0 and t - x.at < 9 then x.off = nil
+		else
+			x.off = x.off or t
+			if t - x.off > 0.1 then
+				A.lasting[name] = nil
+				if x.m == MP_Sync.mapName then net.sendEvent({ e = "fx", n = name, m = x.m, s = true, pc = true }) end
+			end
+		end
+	end
+end
 local function windup(weapon, property)
 	local fx = graphic(weapon, property)
 	fx = fx and A.swapped(fx)
@@ -486,6 +537,10 @@ function A.effect(args, stop)
 			A.lit[args.DestinationId][args.Name] = { n = m.n, m = m.m, k = m.k, ck = m.ck }
 		end
 	end
+	if args.DestinationId == h.ObjectId and not stop then
+		local w = A.windupOf(m.n)
+		if w then A.lasting[m.n] = { w = w, at = now(), m = m.m } end
+	end
 	if room4() or stop then net.sendEvent(pack(m, args)) end -- an end is never left out
 end
 
@@ -662,6 +717,13 @@ function A.made(args)
 	-- the meteor starts where it lands, however near: without the spot it would
 	-- come down in the corner of the map (UseStartLocation = false)
 	if far or args.name == "ProjectileSpellMeteor" or (maker and (maker.FireFromTarget or maker.ProjectileDestinationId)) then m.at = true end
+	local aimed = A.aimed
+	if not maker and goesOffAtTarget(args.name) then
+		-- (let go this very moment, or still held as the engine lets it fly)
+		if A.held and A.held.markX then m.tx, m.ty = A.held.markX, A.held.markY
+		elseif aimed and now() - aimed.t < 0.6 then m.tx, m.ty = aimed.x, aimed.y end
+		if m.tx then m.tx, m.ty = math.floor(m.tx), math.floor(m.ty) end
+	end
 	if type(GetDerivedPropertyChangeValues) == "function" and SessionState and SessionState.PropertyChangeList then
 		local ok, d = pcall(GetDerivedPropertyChangeValues, { ProjectileName = args.name,
 			WeaponName = args.WeaponName or (maker and maker.WeaponName), Type = "Projectile" })
@@ -689,7 +751,7 @@ function A.sendShot(shot)
 	if not room4() then return end
 	shot.m.pn = nil
 	net.sendEvent(shot.m)
-	if type(shot.m.id) == "number" and #A.alive < 200 then A.alive[#A.alive + 1] = { id = shot.m.id, t = now() } end
+	if type(shot.m.id) == "number" and #A.alive < 200 then A.alive[#A.alive + 1] = { id = shot.m.id, t = now(), spot = shot.m.tx ~= nil } end
 end
 
 local function friend(from, m)
@@ -744,6 +806,7 @@ function A.tick()
 	if not online() then return end
 	MP_Sync.guard("drops", A.tickDrops, t)
 	MP_Sync.guard("held", A.tickHeld, t)
+	MP_Sync.guard("windups", A.tickWindups, t)
 	A.listen(true)
 	if not A.lookSent or t - A.lookSent > 20 or (t - (A.artAt or 0) > 2 and (A.packages() ~= A.packed or A.glowing() ~= A.glowSent)) then
 		A.lookSent = t
@@ -767,10 +830,15 @@ function A.tick()
 		for i = #A.alive, 1, -1 do
 			local s = A.alive[i]
 			local ok, there = pcall(ProjectileExists, { Id = s.id })
+			if s.spot and ok and there then
+				local at, p = pcall(GetLocation, { Id = s.id, IsProjectile = true })
+				if at and type(p) == "table" and p.X then s.x, s.y = p.X, p.Y end
+			end
 			if not ok or not there then
 				table.remove(A.alive, i)
 				-- one that lasted ends for everyone when it ends here
-				if ok and t - s.t > 0.3 then net.sendEvent({ e = "shotEnd", id = s.id, m = MP_Sync.mapName }) end
+				if ok and (t - s.t > 0.3 or s.x) then net.sendEvent({ e = "shotEnd", id = s.id, m = MP_Sync.mapName,
+					x = s.x and math.floor(s.x), y = s.y and math.floor(s.y) }) end
 			end
 		end
 	end
@@ -859,8 +927,21 @@ function A.steps(g, an)
 	return A.locomotion(an, g.wp)
 end
 
+-- Her animations with the staff and the skulls each bring the glow of the weapon
+-- along. On her own body the game takes the last one off for the next; on a
+-- friend's they stayed and added up, to a white star on the staff.
+function A.unglow(g)
+	if g.wp ~= "WeaponStaffSwing" and g.wp ~= "WeaponLob" then return end
+	for name, one in pairs(A.GLOWS) do
+		if one[1] == g.wp and name ~= "LobProjectileGhostTrail" then
+			A.replay(StopAnimation, { Names = { name, name .. "_" .. one[2] }, DestinationId = g.id, PreventChain = true })
+		end
+	end
+end
+
 local function play(g, name)
 	if not A.fits(g, name) then return end
+	MP_Sync.guard("ghostGlow", A.unglow, g)
 	MP_Sync.guard("ghost animation", SetAnimation, { Name = name, DestinationId = g.id })
 end
 
@@ -878,8 +959,12 @@ function A.receive(from, m)
 	end
 	A.replay(function()
 		if g.charge and (m.fx or m.cs or m.cf or m.cf2 or not m.np) then
-			for _, name in ipairs(g.charge) do StopAnimation({ Name = name, DestinationId = g.id }) end
+			for _, name in ipairs(g.charge) do A.endWindup(g, name) end
 			g.charge = nil
+		end
+		if g.windups and (m.fx or m.fx2 or m.cs) then
+			for name in pairs(g.windups) do A.endWindup(g, name) end
+			g.windups = nil
 		end
 		if g.shield and (m.se or m.sh) then
 			StopAnimation({ Name = g.shield, DestinationId = g.id, IncludeCreatedAnimations = true })
@@ -1131,9 +1216,9 @@ function A.clearRoomFx()
         A.unmark(g)
         A.unaim(g)
         for name in pairs(g.roomFx or {}) do
-            A.replay(StopAnimation,{Name=name,DestinationId=g.id,PreventChain=true})
+            A.replay(A.endWindup,g,name)
         end
-        g.roomFx=nil
+        g.roomFx,g.windups=nil,nil
         for id in pairs(g.carried or {}) do A.putDown(g,id,true) end
         local ids={}
         for _,list in ipairs({g.shots or {},g.shotsOld or {}}) do
@@ -1215,6 +1300,14 @@ function A.shoot(g, m)
 		if spot then
 			args.DestinationId, args.FireFromTarget = spot, true
 			A.trash[#A.trash + 1] = { t = now() + 1, run = function() Destroy({ Id = spot }) end }
+		end
+	end
+	if type(m.tx) == "number" and type(m.ty) == "number" and not args.DestinationId
+		and math.abs(m.tx) < 100000 and math.abs(m.ty) < 100000 then
+		local spot = SpawnObstacle({ Name = "InvisibleTarget", LocationX = m.tx, LocationY = m.ty, Group = "Scripting" })
+		if spot then
+			args.DestinationId = spot
+			A.trash[#A.trash + 1] = { t = now() + 3, run = function() Destroy({ Id = spot }) end }
 		end
 	end
 	local id = CreateProjectileFromUnit(args)
@@ -1346,6 +1439,11 @@ function A.receiveEffect(from, m)
 	if m.s then
 		if g.roomFx then g.roomFx[m.n]=nil end
 		args.PreventChain = m.pc or nil
+		if A.windupOf(m.n) then
+			g.windups = nil
+			A.replay(A.endWindup, g, m.n)
+			return
+		end
 		A.replay(StopAnimation, args)
 		return
 	end
@@ -1372,6 +1470,7 @@ function A.receiveEffect(from, m)
     else
         g.roomFx=g.roomFx or {}
         g.roomFx[m.n]=true
+        if A.windupOf(m.n) then g.windups = g.windups or {} g.windups[m.n] = true end
 	end
 	A.replay(CreateAnimation, args)
 end

@@ -18,6 +18,8 @@ import 'game/builds.lua'
 import 'game/gifts.lua'
 import 'game/stats.lua'
 import 'game/signal.lua'
+import 'game/ring.lua'
+import 'game/trials.lua'
 import 'game/sync.lua'
 import 'ui.lua'
 

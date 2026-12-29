@@ -317,8 +317,56 @@ function UI.lobbyWindow()
 end
 
 UI.QUIET = 0.5
+-- Pictures drawn, for the log: how fluid each room was, and whether the picture
+-- went on while the scripts stood still (a pause) or not (a stutter).
+local fps = { ring = {}, n = 0, sec = 0, secN = 0, sum = 0, secs = 0, low = nil, map = nil }
+local function countFrame(t)
+	fps.n = fps.n + 1
+	-- single long pictures: a second's average hides them
+	local gap = t - (fps.last or t)
+	fps.last = t
+	if fps.map == Sync.mapName and t > fps.sec and gap > 0.04 and gap < 5 then
+		fps.long, fps.worst = (fps.long or 0) + 1, math.max(fps.worst or 0, gap)
+		if fps.long <= 12 then
+			local list, sum = {}, 0
+			for name, e in pairs(Sync.spent or {}) do
+				sum = sum + e[1]
+				list[#list + 1] = { name, e[1], e[2] }
+			end
+			table.sort(list, function(a, b) return a[2] > b[2] end)
+			for i = 1, #list do list[i] = i <= 4 and ("%s %.1f ms/%d"):format(list[i][1], list[i][2] * 1000, list[i][3]) or nil end
+			Sync.logLine(("hitch of %.0f ms%s"):format(gap * 1000, Sync.spent and (", %.1f ms of it ours: "):format(sum * 1000) .. table.concat(list, ", ") or ""))
+		end
+	end
+	if Sync.spent then Sync.spent = {} end
+	fps.ring[fps.n % 600] = t
+	if fps.map ~= Sync.mapName then
+		if fps.secs >= 10 then
+			Sync.logLine(("%s ran at %.0f pictures a second, %d at the slowest; %d hitches, the longest %.0f ms"):format(tostring(fps.map), fps.sum / fps.secs, fps.low,
+				fps.long or 0, (fps.worst or 0) * 1000))
+		end
+		fps.long, fps.worst = 0, 0
+		fps.map, fps.sum, fps.secs, fps.low, fps.sec, fps.secN = Sync.mapName, 0, 0, nil, t + 3, 0 -- (loading doesn't count)
+	end
+	if t < fps.sec then return end
+	fps.secN = fps.secN + 1
+	if t - fps.sec >= 1 then
+		local rate = fps.secN / (t - fps.sec)
+		fps.sum, fps.secs, fps.low = fps.sum + rate, fps.secs + 1, math.floor(math.min(fps.low or rate, rate) + 0.5)
+		fps.sec, fps.secN = t, 0
+	end
+end
+if MP_Party then
+	function MP_Party.frames(since)
+		local n = 0
+		for _, t in pairs(fps.ring) do if t >= since then n = n + 1 end end
+		return n
+	end
+end
+
 function UI.alwaysDraw()
 	local t = Net.now()
+	pcall(countFrame, t)
 	pcall(watchMenu, t)
 	-- While the menu closes, Hell2Modding switches V-Sync back, often in the very
 	-- moment the game pauses. A host's picture froze for good right there, twice:

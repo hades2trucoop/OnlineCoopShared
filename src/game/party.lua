@@ -148,6 +148,7 @@ function P.waitSign(on)
 end
 
 function P.catchDeath(victim, args)
+	if victim == hero() and MP_Trials and MP_Trials.leaves() then return false end
 	if P.finishing or victim ~= hero() or config.ReviveTokens == false then return false end
 	if P.down then return true end
 	if not shared() or CurrentRun.Cleared or victim.IsDead then return false end
@@ -403,6 +404,7 @@ function P.tick()
 	local h, t = hero(), clock()
 	if P.asked and t - P.asked.t > 4 then P.asked = nil end
 	S().guard("revivePicker",P.choiceTick)
+	S().guard("dimmedToken",P.tokenTick)
 	local d = P.down
 	if not d then
 		-- a save made while fallen
@@ -419,6 +421,11 @@ function P.tick()
 	end
 	if not h or not h.ObjectId then return end
 	if not L().inRun() then P.down = nil CurrentRun.MPDown = nil return end
+	-- Victorious allies leave first. Their departure is not a party wipe.
+	if CurrentRun.BountyCleared or (d.trialWon and d.trialWon == CurrentRun.ActiveBounty) then
+		d.alone = nil
+		return
+	end
 	local room = CurrentRun.CurrentRoom
 	if h.ObjectId ~= d.hero then P.hold(true) d.hidden, d.shown = nil, nil end
 	d.falling = d.room == room and t - d.at < P.FALL_TIME or nil
@@ -570,11 +577,15 @@ function P.shopRow(spots, free, people, blocked)
 end
 
 -- Charon's shop: one token for each player who carries none, beside his wares.
-function P.stock(room)
-	if config.ReviveTokens == false or not shared() or P.tokens() > 0 or type(room) ~= "table"
+function P.stock(room, at)
+	if config.ReviveTokens == false or not shared() or type(room) ~= "table"
 		or not room.Store or not room.Store.SpawnedStoreItems or room.MPTokenId or not ConsumableData.LastStandDrop then return end
 	local spots, items, used, free, people = {}, {}, {}, {}, {}
-	for _, item in ipairs(room.Store.SpawnedStoreItems) do
+	local left = {} -- what is bought leaves a hole in the list
+	for i in pairs(room.Store.SpawnedStoreItems) do left[#left + 1] = i end
+	table.sort(left)
+	for _, i in ipairs(left) do
+		local item = room.Store.SpawnedStoreItems[i]
 		local p = GetLocation({ Id = item.KitId })
 		used[item.KitId] = true
 		if p and p.X then spots[#spots + 1] = { X = p.X, Y = p.Y } items[#spots] = item end
@@ -594,7 +605,8 @@ function P.stock(room)
 		if id then Destroy({ Id = id }) end
 		return hit == true
 	end
-	local places, at = P.shopRow(spots, free, people, blocked)
+	local places = spots
+	if not at then places, at = P.shopRow(spots, free, people, blocked) end
 	if not at then return end
 	-- his places move, so that a ware he brings anew lies right as well
 	for i, p in ipairs(places) do
@@ -604,6 +616,11 @@ function P.stock(room)
 	end
 	local spot = SpawnObstacle({ Name = "InvisibleTarget", LocationX = at.X, LocationY = at.Y, Group = "Scripting" })
 	if not spot then return end
+	if P.tokens() > 0 then
+		P.shownToken(SpawnObstacle({ Name = "LastStandDrop", DestinationId = spot, Group = "Standing" }), room)
+		if P.dimmed then P.dimmed.at = at end
+		return
+	end
 	local data = DeepCopyTable(ConsumableData.LastStandDrop)
 	data.Name = "OnlineCoopReviveToken"
 	data.GameStateRequirements, data.PurchaseRequirements, data.RoomRequiredGameStateRequirements = nil, nil, nil
@@ -618,11 +635,38 @@ function P.stock(room)
 	item.CanDuplicate, item.CanReceiveGift = false, false
 	pcall(SetObstacleProperty, { Property = "MagnetismWhileBlocked", Value = 0, DestinationId = id })
 	pcall(SetObstacleProperty, { Property = "Magnetism", Value = 0, DestinationId = id })
-	pcall(CreateTextBox, { Id = id, Text = "Revive Token", FontSize = 24, OffsetY = -112, Color = { 0.63, 1.0, 0.63, 1 },
-		Font = "LatoMedium", Justification = "Center", ShadowColor = { 0, 0, 0, 1 }, ShadowOffset = { 0, 2 },
-		OutlineThickness = 3, OutlineColor = { 0, 0, 0, 1 } })
+	pcall(CreateTextBox, { Id = id, Text = "Revive Token", FontSize = 18, OffsetY = -112, Color = { 0.63, 1.0, 0.63, 1 },
+		Font = "P22UndergroundSCMedium", Justification = "Center", ShadowColor = { 0, 0, 0, 1 }, ShadowOffset = { 0, 2 },
+		OutlineThickness = 2, OutlineColor = { 0, 0, 0, 1 } })
 	room.MPTokenId = id
 	S().logLine("Revive token on sale for " .. cost())
+end
+
+-- One token each: whoever carries theirs sees it lie there dimmed, with the
+-- reason, instead of wondering where it went. It can be bought once theirs is gone.
+function P.shownToken(id, room)
+	pcall(UseableOff, { Id = id })
+	pcall(SetColor, { Id = id, Color = { 0.35, 0.35, 0.35, 1 } })
+	pcall(SetAlpha, { Id = id, Fraction = 0.6, Duration = 0 })
+	pcall(CreateTextBox, { Id = id, Text = "Revive Token", FontSize = 18, OffsetY = -112, Color = { 0.6, 0.6, 0.6, 1 },
+		Font = "P22UndergroundSCMedium", Justification = "Center", ShadowColor = { 0, 0, 0, 1 }, ShadowOffset = { 0, 2 },
+		OutlineThickness = 2, OutlineColor = { 0, 0, 0, 1 } })
+	pcall(CreateTextBox, { Id = id, Text = "You already have one", FontSize = 15, OffsetY = -88, Color = { 0.6, 0.6, 0.6, 1 },
+		Font = "P22UndergroundSCMedium", Justification = "Center", ShadowColor = { 0, 0, 0, 1 }, ShadowOffset = { 0, 2 },
+		OutlineThickness = 2, OutlineColor = { 0, 0, 0, 1 } })
+	P.dimmed = { id = id, room = room, gen = S().gen }
+	S().logLine("Revive token not for sale: one is carried already")
+end
+
+function P.tokenTick()
+	local d = P.dimmed
+	if not d then return end
+	if d.gen ~= S().gen or CurrentRun.CurrentRoom ~= d.room then P.dimmed = nil return end
+	if P.tokens() > 0 then return end
+	P.dimmed = nil
+	pcall(DestroyTextBox, { Id = d.id })
+	pcall(Destroy, { Id = d.id })
+	P.stock(d.room, d.at)
 end
 
 -- ------------------------------------------------- hits of friends on oneself
@@ -667,9 +711,15 @@ end
 function P.watchFrames(t)
 	local last = P.lastFrame
 	P.lastFrame = t
-	if last and t - last > 0.35 and not S().loading and L().inRun() and not L().settingUp() and (P.slow or 0) < 40 then
+	if P.slowMap ~= S().mapName then P.slowMap, P.slow = S().mapName, 0 end
+	if last and t - last > 0.35 and not S().loading and L().inRun() and not L().settingUp() and (P.slow or 0) < 15 then
 		P.slow = (P.slow or 0) + 1
-		S().logLine(("scripts stood still for %.2f s in %s (pause or stutter)"):format(t - last, tostring(S().mapName)))
+		local open = {}
+		for name in pairs(ActiveScreens or {}) do open[#open + 1] = tostring(name) end
+		local act = MP_Avatar.lastFired
+		S().logLine(("scripts stood still for %.2f s in %s (after %s%s; %s; %d drawings)"):format(t - last, tostring(S().mapName),
+			act and act.name or "nothing", act and (" %.1f s ago"):format(t - act.t) or "",
+			#open > 0 and "open: " .. table.concat(open, ",") or "no screen open", P.frames and P.frames(last) or -1))
 	end
 end
 
@@ -821,6 +871,8 @@ function P.chooseAction(action)
     if not ok then closeChoice() error(err) end
 end
 
+function P.reviving() return chooser~=nil end -- the choice whom to revive is open
+
 function P.choiceTick()
     local click=P.pressToken
     P.pressToken=nil
@@ -853,6 +905,7 @@ function P.choiceTick()
         if t-P.comboAt>0.5 then fire=true P.comboAt=math.huge end
     else P.comboAt=nil end
     if using then forward=false end -- Use + Special Interact asks for a sync recovery
+    if MP_Gifts.isOpen() then return end -- there, the same buttons give
     if (click or fire) and t-lastGift>0.25 then
         lastGift=t
         P.chooseAction("gift")
@@ -931,9 +984,12 @@ function P.hudTick()
             text(150,base,"{A3}  Previous",12,gold,"Right")
         else
             text(150,base,"Revive Tokens   "..P.tokens(),12,gold,"Right")
-            if #fallen>0 then text(150,base+38,P.tokens()>0 and REVIVE_PROMPT or "Sold at Charon's shop",12,mint,"Right")
-            elseif MP_Gifts.offer then text(150,base+38,"{SI}  Share gold or a token",12,mint,"Right")
+            local line=base+38
+            if #fallen>0 and (P.tokens()>0 or not MP_Gifts.offer) then
+                text(150,line,P.tokens()>0 and REVIVE_PROMPT or "Sold at Charon's shop",12,mint,"Right")
+                line=line+38
             end
+            if MP_Gifts.offer then text(150,line,"{SI}  Share gold or a token",12,mint,"Right") end
         end
         panel.key = key
     end

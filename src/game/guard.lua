@@ -175,9 +175,9 @@ local function follow(u, m)
     if m.phase ~= "strike" then x, y, a = MP_Combat.between(m, u.LastHostAt, 0.07) end
     local dx, dy = x - p.X, y - p.Y
     local error2 = dx*dx + dy*dy
-    if error2 > 1 then
+    if error2 > (MP_Combat.pull and 0.05 or 1) then
         -- Avoid instantly crossing the room when an idle pose arrives late.
-        local blend = math.min(m.phase == "strike" and 1 or MP_Combat.pull and 0.33 or 0.55, 96/math.sqrt(error2))
+        local blend = math.min(m.phase == "strike" and 1 or MP_Combat.pull and 1-0.67^MP_Combat.beat or 0.55, (MP_Combat.pull and 96*MP_Combat.beat or 96)/math.sqrt(error2))
         if error2 > 300*300 and not u.MPLoggedCorrection then
             u.MPLoggedCorrection=true
             sync().logLine(("Guard %s in %s corrected by %.0f units"):format(tostring(u.MPSpawnKey),tostring(u.MPReg),math.sqrt(error2)))
