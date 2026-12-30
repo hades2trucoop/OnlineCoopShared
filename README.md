@@ -12,7 +12,9 @@ Experimental, unofficial fan mod. Windows, Steam version of the game.
 - Everyone has their own boons, rewards and shops.
 - Everyone votes on the next door. The most votes win, a tie is drawn by lot.
 - If you fall, you watch the others. A Revive Token from Charon's shop brings a fallen friend back.
-- Chaos Trials together, for everyone who has unlocked the Trial.
+- Play fixed and random Chaos Trials together. Everyone needs to unlock the selected Trial. Random Trials roll each player's equipment separately.
+- The host sets the party's Vows. Your own unlocks still determine Fear credit.
+- Vote on Charon's Zagreus contract when everyone has access. Dreams remain solo.
 - See your friends' builds in your boon list.
 - Enemy health grows with the size of the party.
 - Shared runs can be continued another day.
@@ -53,7 +55,7 @@ The common ones are in the `Online Co-op` menu. All of them are in the mod's con
 
 - Finish or give up a shared run before you disable or remove the mod.
 - Do not use it together with other co-op mods, such as OnlineCoop or OnlineCoopReloaded.
-- Chaos Trials: every player must have unlocked the Trial in their own save. The random Trials are not supported.
+- Chaos Trials: every player must have unlocked the Trial in their own save. Random Trials roll equipment separately and use the host's vows.
 - Small visual differences between players can happen, and a slow connection shows friends' attacks later.
 - The mod contains `CoopSteam.dll`, a small library made for this mod. It connects the mod to Steam's lobbies, invites and messages. It is not made by Valve and not signed. Its [source code](https://github.com/hades2trucoop/OnlineCoopShared/tree/main/native) is public.
 - To report a problem, attach `LogOutput.log` from the profile's `ReturnOfModding` folder. Look through it first: it can contain your Windows user name and player names.

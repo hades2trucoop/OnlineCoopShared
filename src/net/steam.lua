@@ -78,6 +78,8 @@ local function ask(action)
 end
 function steam.start(action)
  if Net.role or steam.pending then return end
+ local blocked=Net.partyBlock and Net.partyBlock()
+ if blocked then api("close"); status(blocked); return end
  local r=ask(action)
  if r~="ok" then status(r or "Steam unavailable"); return end
  steam.pending=true

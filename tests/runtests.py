@@ -42,6 +42,13 @@ files['Siren']=rd(scripts/'WeaponData_Siren.lua')
 extra=['Automaton', 'Bloodless', 'BrokenHearted', 'Carrion', 'Charybdis', 'Corrupted', 'Crawler', 'Devotion', 'Dragon', 'Drunk', 'Eagle', 'Elemental', 'FishSwarmer', 'Fishman', 'FogEmitter', 'Harpy', 'Lamia', 'Lovesick', 'Lycan', 'Mage', 'Medea', 'Mourner', 'Mudman', 'Radiator', 'Satyr', 'Scimiterror', 'Screamer', 'Sheep', 'SiegeVines', 'Stickler', 'Swab', 'Swarmer', 'Talos', 'Thug', 'Traps', 'Treant', 'Turtle', 'Vampire', 'WaterElemental', 'WaterUnit', 'Zagreus', 'Zombie']
 for n in extra: files['x_'+n]=rd(scripts/f'WeaponData_{n}.lua')
 
+if 'game/vows.lua' in files:
+    order=re.search(r'^ShrineUpgradeOrder =.*?^}',rd(scripts/'ShrineData.lua'),re.M|re.S).group()
+    meta=rd(scripts/'MetaUpgradeData.lua')
+    entries=[re.search(r'^\t'+name+r' =\s*\{.*?^\t\},',meta,re.M|re.S).group() for name in re.findall(r'"(\w+)"',order)]
+    files['vow_local']=order+'\nEnemySets={} MetaUpgradeData={\n'+'\n'.join(entries)+'\n}\n'
+    for name in ['GetTotalSpentShrinePoints','ShrineUpgradeExtractValues','GetNumShrineUpgrades','GetShrineUpgradeChangeValue','GetMaxShrinePoints']:
+        files['vow_local']+=re.search(r'^function '+name+r'\(.*?^end\b',rd(scripts/'ShrineLogic.lua'),re.M|re.S).group()+'\n'
 import os
 os.chdir(tests)
 bad=0

@@ -535,7 +535,7 @@ end
 local ROOM_FLAGS = {
 	{ "s", "SecretChanceSuccess" }, { "c", "ChallengeChanceSuccess" }, { "w", "WellShopChanceSuccess" },
 	{ "p", "SellShopChanceSuccess" }, { "u", "SurfaceShopChanceSuccess" }, { "m", "MetaRewardStandSuccess" },
-	{ "a", "AnomalyDoorChanceSuccess" }, { "l", "LockExtraExits" },
+	{ "a", "AnomalyDoorChanceSuccess" }, { "l", "LockExtraExits" }, { "z", "ZagreusContractSuccess" },
 }
 
 local function flagsText(room)
@@ -1204,7 +1204,7 @@ local function hostDoorFor(door, d)
 	local pos = doorPlace(door.ObjectId)
 	local best, bestDist
 	for id, s in pairs(set) do
-		if offered[id] == nil and not taken[id] and s.rn == here.Name and s.dn == door.Name then
+		if (offered[id] == nil or offered[id].Name ~= s.dn) and not taken[id] and s.rn == here.Name and s.dn == door.Name then
 			local dist = 0
 			if pos and s.x and s.y then dist = (s.x - pos.X) ^ 2 + (s.y - pos.Y) ^ 2 end
 			if best == nil or dist < bestDist then best, bestDist = s, dist end
@@ -1217,7 +1217,7 @@ end
 local function doorFor(spec, d)
 	local offered = MapState and MapState.OfferedExitDoors
 	if type(offered) ~= "table" or type(spec) ~= "table" or spec.id == nil then return nil end
-	if type(offered[spec.id]) == "table" then return offered[spec.id] end
+	if type(offered[spec.id]) == "table" and (not spec.dn or offered[spec.id].Name == spec.dn) then return offered[spec.id] end
 	for _, door in ipairs(offeredDoors()) do
 		if door.MPHostId == spec.id then return door end
 	end
@@ -2587,7 +2587,8 @@ local function fell(unit)
 end
 function Sync.finishSoon(room, unit)
 	local deadline, phase = now() + 30, unit.CurrentPhase
-	while Sync.room == room and alive(unit) and unit.CurrentPhase == phase and now() < deadline and cfg().ShareBossPhases and not MP_Party.down do
+	while Sync.room == room and alive(unit) and unit.CurrentPhase == phase and now() < deadline and cfg().ShareBossPhases
+        and (not MP_Party.down or (MP_Contract and MP_Contract.zag(room,unit))) do
 		if remoteFloor(unit) == 1 then
 			if type(unit.Health) == "number" and unit.Health > 1 and not unit.InTransition and not invulnerable(unit) then unit.Health = 1 end
 			if type(unit.Health) == "number" and unit.Health <= 0 then break end
@@ -3533,6 +3534,7 @@ function Sync.resendRoute(force)
 		Net.sendEvent(m)
 	end
 	if Sync.lastExtras then Net.sendEvent(copyMsg(Sync.lastExtras)) end
+	if MP_Contract then MP_Contract.resend() end
 	-- the doors of the room the host is in, and of the one before for a friend still there
 	local here, dds = depth(), {}
 	for d in pairs(r.doors) do
@@ -3673,6 +3675,10 @@ function Sync.escapeBlockReason()
 	local h = Sync.remote[1]
 	if not h then return nil end -- can't see the host yet: start alone
 	local hr = Sync.hostRoute
+	if MP_Vows and hr.start and hostOnRun(hr.runId) then
+		local reason = MP_Vows.block(hr.start)
+		if reason then return reason end
+	end
 	if h.ir and not h.dead and h.fr == tostring(hr.runId) and ((h.dp or 0) > 1 or (hr.start and hr.start.mid)) then
 		-- under way already: straight into the host's room, once it's won
 		if Sync.freshBring() then return nil end
@@ -3976,7 +3982,7 @@ function Sync.afterNextSeed()
 end
 
 function Sync.saltRng(offset, rngId)
-	if not online() or cfg().IndependentLoot == false then return end
+	if not online() or (cfg().IndependentLoot == false and not (MP_Trials and MP_Trials.rolling())) then return end
 	if Sync.encGen > 0 or (rngId ~= nil and rngId ~= 1) then return end
 	local slot = me() or 1
 	if slot <= 1 then return end
@@ -3995,6 +4001,7 @@ local function startHostRoute(room)
 	end
 	-- Vow of Rivals decides which version of each boss everyone fights
 	local vows = GameState and GameState.ShrineUpgrades
+	if MP_Vows then MP_Vows.send(spec) end
 	spec.bd = type(vows) == "table" and tonumber(vows.BossDifficultyShrineUpgrade) or 0
 	spec.e = "start"
 	spec.tb = MP_Trials and MP_Trials.current() or nil
@@ -4013,7 +4020,7 @@ function Sync.chooseStartingRoom(base, ...)
 	-- Called elsewhere too (DreamRunLogic.lua:57). Only a new run gets a new route.
 	if not Sync.startingRun then return base(...) end
 	Sync.choseStart = true
-	if not Net.isActive() then
+	if not Net.isActive() or Sync.dreamBlock() then
 		newRoute(nil)
 		return base(...)
 	end
@@ -4061,7 +4068,7 @@ function Sync.afterStartNewRun()
 		CurrentRun.ClearedBiomes = b.cb or CurrentRun.ClearedBiomes
 	end
 	if Sync.choseStart then return end
-	if not Net.isActive() then
+	if not Net.isActive() or Sync.dreamBlock() then
 		newRoute(nil)
 		return
 	end
@@ -4298,6 +4305,7 @@ local function sendLocalState()
 	}
 	guard("companion", MP_Pet.state, state)
 	guard("raised", MP_Raised.state, state)
+	if MP_Contract then guard("contractState", MP_Contract.state, state, t) end
 	guard("shopState", MP_Gifts.state, state)
 	Sync.lastState, Sync.lastStateAt = state, t
 	Net.sendState(state)
@@ -4305,12 +4313,13 @@ end
 
 -- The modules that keep their own events: event name -> function(from, msg).
 local EVENTS = {}
-for _, module in ipairs({ MP_Together, MP_Effects, MP_Builds, MP_Gifts, MP_Stats, MP_Signal, MP_Ring, MP_Trials }) do
+for _, module in ipairs({ MP_Together, MP_Effects, MP_Builds, MP_Gifts, MP_Stats, MP_Signal, MP_Ring, MP_Trials, MP_Contract }) do
 	for name, fn in pairs(module.events) do EVENTS[name] = fn end
 end
 
 local function handleEvent(from, msg)
 	local e = msg.e
+	if e == "dreamBlocked" then Sync.dreamNotice() return end
 	if EVENTS[e] then EVENTS[e](from, msg) return end
 	if e=="bossGate" or e=="bossSnapshot" or e=="roomSnapshot" or e=="retryRoom" or e=="finishedRoom" or e=="bossHp" then Sync.checkEvent(from,msg)
     elseif e == "anim" then
@@ -4525,6 +4534,7 @@ function Sync.processInbox()
 			-- 0.1.3 and older sent the last run's death flag from the Crossroads too.
 			r.dead = (m.dead and m.ir) and true or false
 			r.mp, r.mm, r.dn, r.bz, r.p = m.mp, m.mm, m.dn, m.bz, m.p
+			r.zag = m.zag==true
 			r.er = m.er==true
 			r.sn, r.op = m.sn, m.op==true
 			r.sh, r.gd, r.tk = m.sh==true, tonumber(m.gd), tonumber(m.tk) -- in a shop, with this much gold and these tokens
@@ -4692,6 +4702,7 @@ end
 
 -- Before the game saves (RequestSave, RunLogic.lua:2717).
 function Sync.beforeSave(args)
+	if MP_Trials then MP_Trials.checkpoint() end
 	if type(CurrentRun) ~= "table" then return end
 	if CurrentRun.Hero and CurrentRun.Hero.IsDead then
 		-- the run is over: nothing of the mod's goes into the save after it
@@ -4771,6 +4782,7 @@ end
 -- Everyone goes on: what the others said about their saves counts until their
 -- first positions arrive, so enemy health and waiting are right from the start.
 local function holdEnd(h)
+	if MP_Vows and h.rec.start and h.rec.start.vows then MP_Vows.enter(h.rec.start) end
 	for slot, p in pairs(h.peers) do
 		if p.run == h.rec.run then
 			Sync.remote[slot] = { ir = true, fr = runTag(), dp = p.d, t = now(), dead = false }
@@ -4944,6 +4956,7 @@ local REWARDS = { MaxHealthDrop="Life", MaxManaDrop="Magick", RoomMoneyDrop="Gol
 	MetaCardPointsCommonBigDrop="Ashes", MetaCurrencyBigDrop="Bones", MemPointsCommonBigDrop="Psyche", RoomMoneyBigDrop="Gold",
 	MaxHealthDropBig="Life", MaxManaDropBig="Magick" }
 function Sync.doorLabel(room)
+	if type(room)=="table" and room.Name=="C_Boss01" then return "Zagreus Contract" end
 	if type(room) ~= "table" then return "a door" end
 	local kind, god = room.ChosenRewardType, room.ForceLootName
 	if kind == "Boon" and type(god) == "string" then return (god:gsub("Upgrade$", "")) end
@@ -5011,7 +5024,7 @@ end
 
 -- a door one can vote for
 local function votable(door)
-	return usableDoor(door) and door.EncounterCost == nil and not Sync.isAutoDoor(door)
+	return usableDoor(door) and door.EncounterCost == nil and not Sync.isAutoDoor(door) and not (MP_Contract and MP_Contract.block(door))
 end
 
 function Sync.votingHere()
@@ -5322,6 +5335,7 @@ function Sync.onPick(from, msg)
     end
     local why
     local door = pickedDoor(msg)
+    if MP_Contract then why = MP_Contract.block(door) end
 	if cfg().AnyonePicksDoor == false and cfg().RouteVote ~= true then
 		why = "Only " .. playerName(1) .. " picks doors in this lobby"
 	elseif not door or door.EncounterCost ~= nil then
@@ -5480,6 +5494,7 @@ function Sync.adoptRun()
 	newRoute(runId)
 	local spec = roomSpec(room) or {}
 	local vows = GameState and GameState.ShrineUpgrades
+	if MP_Vows then MP_Vows.send(spec) end
 	spec.bd = type(vows) == "table" and tonumber(vows.BossDifficultyShrineUpgrade) or 0
 	spec.e, spec.run, spec.d, spec.mid = "start", runId, d, true
 	spec.tb = MP_Trials and MP_Trials.current() or nil
@@ -5495,6 +5510,7 @@ end
 
 local lastBring, joinNote = 0, 0
 function Sync.bringFriends()
+	if Sync.dreamBlock() then return end
 	if not Net.isHost() or not Net.isActive() or Sync.hold or not inRun() or CurrentRun.Hero.IsDead then return end
 	local out = Sync.outsiders()
 	if #out == 0 then Sync.joiningSince = nil return end
@@ -5569,6 +5585,7 @@ end
 
 -- Friend: this world is on the host's run from room b.d on.
 function Sync.enterRun(b)
+	if MP_Vows and not Sync.startingRun then MP_Vows.enter(Sync.hostRoute.start) end
 	if Sync.route.runId ~= b.run then newRoute(b.run) end
 	if b.en then rememberWon(runTag() .. ":" .. b.d .. ":" .. b.room, 1, b.en) end
 	Sync.bring = nil
@@ -5663,6 +5680,10 @@ function Sync.followBring()
 				or playerName(1) .. " is on another run. Go back to the Crossroads to join", "joinhub")
 		end
 		return
+	end
+	if MP_Vows then
+		local reason = MP_Vows.block(Sync.hostRoute.start)
+		if reason then notify(reason, "vowJoin") return end
 	end
 	if not Sync.safeToMove() then b.safeSince = nil Sync.safeSince = nil return end
 	Sync.safeSince = Sync.safeSince or t
@@ -5918,6 +5939,13 @@ function Sync.keepsTime(name)
 end
 
 function Sync.onMapLoad(name)
+	if MP_Trials then MP_Trials.recover() end
+	if MP_Vows then MP_Vows.resume() end
+	Sync.enteringDream = nil
+	if Sync.dreamBlock() and (Net.role == "client" or (Net.isHost() and Net.count() > 1)) then
+		Net.stop()
+		Sync.dreamNotice()
+	end
 	Sync.entry = nil
 	Sync.loading, Sync.scene = nil, nil
 	Sync.mapName = name
@@ -6185,6 +6213,34 @@ local function counted(name)
 	end)
 end
 
+-- A Dream chooses each region locally. Keep solo Dreams out of the shared
+-- route, including invites that finish while the entrance animation runs.
+function Sync.dreamBlock()
+	if Sync.enteringDream or (CurrentRun and CurrentRun.IsDreamRun and not CurrentHubRoom) then
+		return "Dream runs aren't available in co-op yet"
+	end
+end
+
+function Sync.dreamNotice()
+	notify("Dream runs aren't available in co-op yet", "dream")
+end
+
+function Sync.dreamDoor(base, usee, ...)
+	if Net.isReconnecting() or (Net.isActive() and (not Net.isHost() or Net.count() > 1)) then
+		Sync.dreamNotice()
+		Net.sendEvent({ e = "dreamBlocked" })
+		if type(usee) == "table" and usee.ObjectId then pcall(UseableOn, { Id = usee.ObjectId }) end
+		return
+	end
+	-- A join in progress has no assigned slot yet. Cancel it before the
+	-- transition, otherwise its welcome can arrive after the door opens.
+	if Net.role == "client" then Net.stop() end
+	Sync.enteringDream = true
+	local result = table.pack(base(usee, ...))
+	Sync.enteringDream = nil
+	return table.unpack(result, 1, result.n)
+end
+
 local function gateRunStart(base, usee, ...)
 	local reason = guard("escapeBlock", Sync.escapeBlockReason)
 	if reason then
@@ -6405,6 +6461,10 @@ function Sync.compareHealth(from,m)
     local c=u and u.Checkpoint
     -- which stage the host's is in, for one left behind here (P.behind)
     if u and from==1 and type(m.ai)=="number" then u.MPHostAt={ai=m.ai,ph=m.ph,t=now()} end
+    if c and from==1 and not Net.isHost() and MP_Contract and cfg().ShareBossPhases and cfg().ShareEnemyDamage~=false
+        and alive(u) and m.ai==2 and m.ph==2 and type(m.hp)=="number" and m.hp>0 then
+        MP_Contract.follow(r,u,m.ph,false)
+    end
     if not c or not u.IsBoss or not alive(u) or MP_Combat.stageKey(u)~=m.stage
         or invulnerable(u) or u.InTransition or u.ReachedAIStageEnd or cfg().ShareEnemyDamage==false
         or type(m.hp)~="number" or type(m.mh)~="number" or m.hp<=0 or m.mh<=0 or m.hp>m.mh or not u.Health or not u.MaxHealth then return end
@@ -6624,7 +6684,12 @@ function Sync.checkTick(t)
         if key==scope and Net.players[slot] and p and p.ir and not p.dead and not p.dn and p.fr==runTag()
             and t-(p.t or 0)<15 and (p.dp==depth() or p.dp==depth()+1) then
             if enc.Name=="ArachneCombatF" then Sync.tryCocoon(r) return end
-            for _,u in ipairs(r.units) do if u.IsBoss and u.MPReg==r.key then fell(u) end end
+            for _,u in ipairs(r.units) do
+                if u.IsBoss and u.MPReg==r.key then
+                    if MP_Contract and MP_Contract.zag(r,u) then MP_Contract.follow(r,u,nil,true)
+                    else fell(u) end
+                end
+            end
             return
         end
     end
@@ -6671,6 +6736,7 @@ function Sync.tryCocoon(r)
 end
 
 function Sync.installHooks()
+	Net.partyBlock = Sync.dreamBlock
     if type(game.WaitForArachneRewardFound)=="function" then
         hook("WaitForArachneRewardFound",function(base,enc,...)
             local r=Sync.room
@@ -6852,6 +6918,8 @@ function Sync.installHooks()
 	end)
 	if MP_Ring then MP_Ring.install(hook) end
 	if MP_Trials then MP_Trials.install(hook) end
+	if MP_Vows then MP_Vows.install(hook) end
+	if MP_Contract and type(game.SpawnZagContract)=="function" then hook("SpawnZagContract", MP_Contract.spawn) end
 	-- what the skip door runs (Sync.offerRiftSkip), by name as the game calls it
 	game.OnlineCoop_SkipRift = function(usee)
 		guard("useRiftDoor", Sync.useRiftDoor, usee)
@@ -6959,6 +7027,8 @@ function Sync.installHooks()
 		return base(encounter, ...)
 	end)
 	hook("AttemptUseDoor", function(base, door, ...)
+		local blocked = MP_Contract and MP_Contract.block(door)
+		if blocked then notify(blocked, "contract") return end
 		if online() and Sync.route.runId and inRun() and guard("doorInUse", doorInUse) then return end
 		-- a lock that is fought open: no vote and no going through yet
 		if guard("tryLock", MP_Together.tryLock, door) then return base(door, ...) end
@@ -6992,7 +7062,7 @@ function Sync.installHooks()
 		return base(door, ...)
 	end)
 	hook("UseEscapeDoor", gateRunStart)
-	hook("UseDreamRunDoor", gateRunStart)
+	hook("UseDreamRunDoor", Sync.dreamDoor)
 	hook("LeaveRoom", function(base, currentRun, door, ...)
 		guard("onLeaveRoom", Sync.onLeaveRoom, currentRun, door)
 		-- LeaveRoom yields in its exit presentation, then chooses the next
@@ -7061,9 +7131,14 @@ function Sync.installHooks()
 	end)
 	hook("StartNewRun", function(base, ...)
 		Sync.choseStart = false
+		if MP_Vows then
+			local spec = Net.isActive() and not Net.isHost() and followHostStart() and Sync.hostRoute.start or nil
+			MP_Vows.begin(spec)
+		end
 		Sync.startingRun = true
 		local res = table.pack(base(...))
 		Sync.startingRun = false
+		if MP_Vows then MP_Vows.bind() end
 		guard("afterStartNewRun", Sync.afterStartNewRun)
 		return table.unpack(res, 1, res.n)
 	end)

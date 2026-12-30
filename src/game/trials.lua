@@ -18,6 +18,14 @@ local function data(name) return type(name) == "string" and type(BountyData) == 
 -- one in every world.
 local DICE = { "RandomWeaponKitNames", "UseRandomWeaponUpgrade", "RandomKeepsakeNames", "RandomFatedKeepsakeNames",
 	"RandomFamiliarNames", "RandomShrineUpgradePointTotal", "RandomMetaUpgradeCostTotal", "RandomBountyStreakEligible" }
+local randomTrials = {
+	PackageBountyRandomUnderworld_Difficulty1=0, PackageBountyRandomUnderworld_Difficulty2=20,
+	PackageBountyRandomSurface_Difficulty1=0, PackageBountyRandomSurface_Difficulty2=20,
+}
+function T.random(d)
+	return d and randomTrials[d.Name]~=nil and d.RandomBountyStreakEligible
+		and d.RandomShrineUpgradePointTotal==randomTrials[d.Name]
+end
 function T.fixed(d)
 	for _, k in ipairs(DICE) do if d[k] then return false end end
 	return true
@@ -47,7 +55,7 @@ local function short(name) return (name:gsub("^PackageBounty", "")) end
 function T.mine()
 	local list = {}
 	for name, d in pairs(BountyData) do
-		if type(d) == "table" and d.IsPackagedBounty and not d.DebugOnly and T.fixed(d) and T.unlocked(d) then list[#list + 1] = short(name) end
+		if type(d) == "table" and d.IsPackagedBounty and not d.DebugOnly and (T.fixed(d) or T.random(d)) and T.unlocked(d) then list[#list + 1] = short(name) end
 	end
 	table.sort(list)
 	return "," .. table.concat(list, ",") .. ","
@@ -153,11 +161,41 @@ function T.join()
 	return true
 end
 
+-- Keep the local equipment rolls. Only apply the host's vows to the
+-- temporary Trial shrine, after the game has saved the original setup.
+local selected
+function T.startOver(base,args,...)
+	local pick=selected
+	selected=nil
+	if pick and args and args.ActiveBounty==pick.name and pick.ranks and StoredGameState then
+		GameState.ShrineUpgrades=pick.ranks
+		GameState.SpentShrinePointsCache=pick.fear
+	end
+	return base(args,...)
+end
+local function startHere(base, screen, button, ...)
+	selected=nil
+	local d=button.Data
+	if T.random(d) then
+		local pick={name=d.Name}
+		if not net.isHost() then
+			local spec=S().hostRoute.start
+			if spec and spec.tb==d.Name and MP_Vows then pick.ranks,pick.fear=MP_Vows.read(spec) end
+			if not pick.ranks or pick.fear~=randomTrials[d.Name] then
+				say("Waiting for the host's Trial vows")
+				return
+			end
+		end
+		selected=pick
+	end
+	return base(screen,button,...)
+end
+function T.rolling() return selected~=nil end
 function T.start(base, screen, button, ...)
 	local d = type(button) == "table" and button.Data
 	if not net.isActive() or type(d) ~= "table" then return base(screen, button, ...) end
 	if net.isHost() then
-		if not T.fixed(d) then
+		if not T.fixed(d) and not T.random(d) then
 			say("This Trial changes for every player, so it can't be shared. Choose another")
 			return
 		end
@@ -167,7 +205,7 @@ function T.start(base, screen, button, ...)
 			return
 		end
 		S().logLine("Trial " .. tostring(d.Name))
-		return base(screen, button, ...)
+		return startHere(base, screen, button, ...)
 	end
 	if config.FollowHostRoute == false then return base(screen, button, ...) end
 	local why = S().guard("trialBlock", S().escapeBlockReason)
@@ -185,7 +223,8 @@ function T.start(base, screen, button, ...)
 			button.Data = data(name)
 		end
 	end
-	return base(screen, button, ...)
+	if not T.fixed(button.Data) and not T.random(button.Data) then return end
+	return startHere(base, screen, button, ...)
 end
 
 -- The stone while the host is on a Trial already: straight into it.
@@ -213,26 +252,60 @@ end
 
 -- Won. A player who had fallen can't pick up the last reward, which is what ends
 -- a Trial, so the others' word ends it there.
+local completing
 function T.done(base, ...)
 	local name = T.current()
-	local won = base(...)
+	local run=CurrentRun
+	if not name or not net.isActive() or not S().route.runId then return base(...) end
+	-- RecordRunCleared marks final bosses before the Trial is credited.
+    -- Only a completed native bounty payout can suppress a repeat call.
+    if completing==run or run.MPTrialCredited==name then return true end
+	local fallen=MP_Party.down
+	completing=run
+	local won=base(...)
+	completing=nil
+	if won then run.MPTrialCredited=name end
+    if won and fallen then T.rewardFallen(run,data(name)) end
 	if won and name and net.isActive() and S().route.runId then
 		net.sendEvent({ e = "trialWon", run = L().runTag(), n = name })
 	end
 	return won
 end
 
+-- Spectators cannot pick up a random Trial drop. Suppress that local
+-- drop and grant its actual reward only once after a confirmed victory.
+function T.randomDrop(base,...)
+	local d=data(T.current())
+	local room=CurrentRun and CurrentRun.CurrentRoom
+	if not T.random(d) or not net.isActive() or not S().route.runId or not room or not room.Encounter
+		or not Contains(d.Encounters,room.Encounter.Name) then return base(...) end
+	if MP_Party.down or CurrentRun.MPTrialDrop then return end
+	CurrentRun.MPTrialDrop=true
+	return base(...)
+end
+function T.rewardFallen(run,d)
+	if not T.random(d) or run.MPTrialDrop or not d.LootOptions then return end
+	local item=d.LootOptions[1]
+	if not item or item.Name~="GemPointsBigDrop" then return end
+	local reward=item.Overrides and item.Overrides.AddResources or ConsumableData[item.Name].AddResources
+	if reward and reward.GemPoints then
+		run.MPTrialDrop=true
+		AddResource("GemPoints",reward.GemPoints,"GemPointsBigDrop")
+	end
+end
 function T.won(from, m)
-	if not L().inRun() or m.run ~= L().runTag() or m.n ~= T.current() or CurrentRun.BountyCleared then return end
+	if not L().inRun() or m.run ~= L().runTag() or m.n ~= T.current() or CurrentRun.MPTrialCredited==m.n then return end
 	local spectator = MP_Party.down
 	if not spectator or spectator.trialWon then return end
 	local room = CurrentRun.CurrentRoom
 	local d = data(m.n)
 	if not d or type(room.Encounter) ~= "table" or not Contains(d.Encounters, room.Encounter.Name) then return end
 	-- The victory presentation yields before BountyCleared is set.
+	local run=CurrentRun
 	spectator.trialWon = m.n
 	thread(function()
 		if CheckPackagedBountyCompletion() then
+			T.rewardFallen(run,d)
 			S().logLine("The party won the Trial")
 		else
 			spectator.trialWon = nil
@@ -264,7 +337,27 @@ function T.capture(base, state, ...)
 	return table.unpack(result, 1, result.n)
 end
 
+function T.checkpoint()
+	if pending and pending==StoredGameState and T.current() and not CurrentHubRoom and not CurrentRun.MPTrialKit then
+		CurrentRun.MPTrialKit={name=T.current(),kit=DeepCopyTable(pending)}
+	end
+end
+function T.recover()
+	local saved=CurrentRun and CurrentRun.MPTrialKit
+	if not saved or saved.name~=T.current() or type(saved.kit)~="table" then return end
+	if not StoredGameState then game.StoredGameState=DeepCopyTable(saved.kit) end
+	pending=StoredGameState
+end
+function T.restore(base,...)
+	local result=table.pack(base(...))
+	if not StoredGameState then
+		pending=nil
+		if CurrentRun then CurrentRun.MPTrialKit=nil end
+	end
+	return table.unpack(result,1,result.n)
+end
 function T.returnRoom(base, room, ...)
+	if not pending then T.recover() end
 	if pending and pending ~= StoredGameState then pending = nil end
 	if pending and T.current() and room and (room.Name == "Hub_Main" or room.Name == "Hub_PreRun")
 		and not (SessionState and SessionState.InFlashback) and type(RestorePackagedBountyGameState) == "function" then
@@ -278,6 +371,7 @@ end
 function T.install(hook)
 	for name, fn in pairs({ StartPackagedBounty = T.start, CloseBountyBoardScreen = T.shut, UseBountyBoard = T.stone,
 		CheckPackagedBountyCompletion = T.done, StoredGameStateInit = T.capture,
+		StartOver = T.startOver, CheckRandomBounties=T.randomDrop, RestorePackagedBountyGameState=T.restore,
 		DeathAreaRoomTransition = T.returnRoom, SetupHeroObject = T.returnRoom }) do
 		if type(game[name]) == "function" then hook(name, fn) end
 	end

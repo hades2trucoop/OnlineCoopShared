@@ -329,6 +329,12 @@ for _,count in ipairs({2,3,4}) do
           end
         end
         run(p,"net/steam.lua")
+        if i==1 then
+            p.MP_Net.partyBlock=function() return "Dream blocked" end
+            p.MP_Net.steam.start("host")
+            assert(not p.MP_Net.steam.pending and closed and p.MP_Net.status=="Dream blocked")
+            closed=false p.MP_Net.partyBlock=nil
+        end
         if i==1 then p.MP_Net.steam.start("host");assert(p.MP_Net.steam.pending and left and not closed,"old lobby kept") end
         advance(60)
         assert(p.MP_Net.viaSteam,p.MP_Net.status)

@@ -58,6 +58,7 @@ local function peer(slot)
         return inbox
     end
     if fork then run(env,"game/patterns.lua") run(env,"game/combat.lua") run(env,"game/guard.lua") if files["game/avatar.lua"] then if files["game/playerfx.lua"] then run(env,"game/playerfx.lua") end run(env,"game/avatar.lua") if files["game/pet.lua"] then run(env,"game/pet.lua") end if files["game/raised.lua"] then run(env,"game/raised.lua") end end end
+    if files["game/vows.lua"] then run(env,"game/vows.lua") run(env,"game/contract.lua") end
     if files["game/party.lua"] then run(env,"game/party.lua") end for _,n in ipairs({"panel","together","effects","builds","gifts","stats","signal"}) do if files["game/"..n..".lua"] then run(env,"game/"..n..".lua") end end run(env,"game/sync.lua")
     assert(load([[
         GlobalVoiceLines={}
@@ -310,6 +311,10 @@ local extra=[[
     function StartNewRun() CurrentRun={Hero={ObjectId=1,Health=50,MaxHealth=50,Weapons={WeaponAxe=true}},RoomHistory={},ProjectileRecord={}} CurrentRun.CurrentRoom=ChooseStartingRoom() return CurrentRun end
     function ChooseStartingRoom() return {Name="F_Opening01"} end
     CurrentHubRoom=nil
+    function GetNumShrineUpgrades(n) return GameState.ShrineUpgrades[n] or 0 end
+    function GetShrineUpgradeChangeValue(n) return 0 end
+    function UseableOn(a) enabledDoor=a.Id end
+    function UseDreamRunDoor(door,args) dreams=(dreams or 0)+1 return args end
     function UseEscapeDoor() outside=(outside or 0)+1 StartNewRun() end
     RoomData={F_Opening01={Name="F_Opening01"},F_Combat08={Name="F_Combat08"},F_Combat01={Name="F_Combat01"},F_Boss01={Name="F_Boss01"}}
     EncounterData={GeneratedF={Name="GeneratedF",EncounterType="Default"},BossHecate01={Name="BossHecate01",EncounterType="Boss"}}
@@ -425,6 +430,49 @@ local function meet(a,b)
     assert(peers[2].MP_Net.join("10.0.0.1",27777,"P2"))
     step(60)
     return peers[1],peers[2]
+end
+-- Dream paths are rolled independently. No local door or late hello may split the group.
+do
+    queue,peers={},{}
+    local h,g,b=boot(1,run(1,"Hub_Main")),boot(2,run(1,"Hub_Main")),boot(3,run(1,"Hub_Main"))
+    for _,p in ipairs(peers) do p.CurrentHubRoom=p.CurrentRun.CurrentRoom end
+    assert(h.MP_Net.host(27777,"P1"))
+    for _,p in ipairs({g,b}) do assert(p.MP_Net.join("10.0.0.1",27777,"Guest")) end
+    step(70)
+    for _,p in ipairs(peers) do assert(p.MP_Net.count()==3) end
+    for _,actor in ipairs({h,g}) do
+        actor.UseDreamRunDoor({ObjectId=83},{IsDreamRun=true})
+        assert(not actor.dreams and actor.enabledDoor==83,"shared Dream door was allowed")
+        step(110)
+        for _,p in ipairs(peers) do
+            assert(table.concat(p.MP_Sync.log," "):find("Dream runs"),"missing party Dream notice")
+            p.MP_Sync.log={}
+        end
+    end
+    h.UseEscapeDoor({}) assert(h.outside==1,"normal door blocked after Dream refusal")
+    for _,p in ipairs(peers) do p.MP_Net.stop() end
+end
+do
+    queue,peers={},{}
+    local h,g=boot(1,run(1,"Hub_Main")),boot(2,run(1,"Hub_Main"))
+    h.CurrentHubRoom=h.CurrentRun.CurrentRoom
+    assert(h.UseDreamRunDoor({},123)==123 and h.dreams==1)
+    assert(h.MP_Net.host(27777,"P1"))
+    assert(h.UseDreamRunDoor({},456)==456 and h.dreams==2)
+    h.CurrentHubRoom=nil h.CurrentRun.IsDreamRun=true
+    assert(g.MP_Net.join("10.0.0.1",27777,"P2")) step(60)
+    assert(not g.MP_Net.role and g.MP_Net.status:find("Dream") and h.MP_Net.count()==1,"joined a dreaming host")
+    g.CurrentRun.IsDreamRun=true
+    assert(not g.MP_Net.join("10.0.0.1",27777,"P2") and not g.MP_Net.host(27777,"P2"))
+    h.CurrentHubRoom=h.CurrentRun.CurrentRoom g.CurrentHubRoom=g.CurrentRun.CurrentRoom
+    assert(g.MP_Net.join("10.0.0.1",27777,"P2")) step(60)
+    assert(h.MP_Net.count()==2,"stale Dream flag blocked lobby in hub")
+    g.CurrentHubRoom=nil g.MP_Sync.onMapLoad("F_Combat01")
+    assert(not g.MP_Net.role,"loaded Dream remained connected")
+    g.CurrentHubRoom=g.CurrentRun.CurrentRoom g.CurrentRun.IsDreamRun=nil
+    assert(g.MP_Net.join("10.0.0.1",27777,"P2"))
+    assert(g.UseDreamRunDoor({},789)==789 and not g.MP_Net.role,"pending join crossed Dream door")
+    h.MP_Net.stop() g.MP_Net.stop()
 end
 local function together(h,g,d)
     local s,t=h.MP_Sync,g.MP_Sync
@@ -1003,5 +1051,33 @@ do
     assert(model=="Melinoe_Mesh" and not seen[#seen]:find("Sheep"),"still a sheep "..seen[#seen])
     for i=1,30 do g.pos[me].X=g.pos[me].X-12 step(3) end
     assert(bad==0,"wrong skeleton "..bad)
+end
+do
+    queue,peers={},{}
+    for i=1,3 do
+        local p=boot(i,run(1,"Hub_Main"))
+        p.CurrentHubRoom=p.CurrentRun.CurrentRoom
+        p.GameState={ShrineUpgrades={EnemyDamageShrineUpgrade=i==1 and 2 or 0},MaxMetaUpgradeCostCache=30,MetaUpgradeCostCache=0}
+        p.NamedRequirementsData={ShrineUnlocked={}}
+        p.IsGameStateEligible=function() return i~=3 end
+        p.ProcessSimpleExtractValues=function() end
+        assert(load(files.vow_local,"vowdata","t",p))()
+        -- Use native data and the hooks installed during boot.
+        p.GetNumShrineUpgrades=function(n) return p.MP_Vows.rank(function(k) return p.GameState.ShrineUpgrades[k] or 0 end,n) end
+    end
+    local h=peers[1]
+    assert(h.MP_Net.host(27777,"Nyx"))
+    for i=2,3 do assert(peers[i].MP_Net.join("10.0.0.1",27777,"G"..i)) end
+    step(75)
+    h.CurrentHubRoom=nil h.StartNewRun()
+    h.MP_Sync.mapName=h.CurrentRun.CurrentRoom.Name
+    step(60)
+    for i=2,3 do
+        local p=peers[i]
+        assert(p.MP_Sync.hostRoute.start and p.MP_Sync.hostRoute.start.vows:sub(1,1)=="2","missing party vow message")
+        p.CurrentHubRoom=nil p.StartNewRun()
+        assert(p.GetNumShrineUpgrades("EnemyDamageShrineUpgrade")==2 and p.GameState.ShrineUpgrades.EnemyDamageShrineUpgrade==0)
+        assert((p.CurrentRun.MPNoFear==true)==(i==3),"credit was not local")
+    end
 end
 print("join passed")

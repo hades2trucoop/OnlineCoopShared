@@ -1,0 +1,186 @@
+local V = {}
+function V.encode(order, data, ranks)
+    if #order ~= 17 then return nil end
+    local digits = {}
+    for i, name in ipairs(order) do
+        local n = ranks[name] or 0
+        if type(n) ~= "number" or n < 0 or n > #data[name].Ranks or n % 1 ~= 0 or n > 9 then return nil end
+        digits[i] = string.char(48+n)
+    end
+    return table.concat(digits)
+end
+function V.decode(order, data, text)
+    if #order ~= 17 or type(text) ~= "string" or #text ~= #order or text:find("[^0-9]") then return nil end
+    local ranks, fear = {}, 0
+    for i, name in ipairs(order) do
+        local n = text:byte(i) - 48
+        if n > #data[name].Ranks then return nil end
+        ranks[name] = n
+        for j=1,n do fear = fear + data[name].Ranks[j].Points end
+    end
+    return ranks, fear
+end
+function V.canEquip(ranks, data, cost, maxCost)
+    local n = ranks.LimitGraspShrineUpgrade
+    if n == 0 then return true end
+    if not cost or not maxCost or maxCost <= 0 then return false end
+    return cost * 100 <= maxCost * data.LimitGraspShrineUpgrade.Ranks[n].ChangeValue
+end
+
+MP_Vows = V
+local net = MP_Net
+local function known()
+    return type(ShrineUpgradeOrder)=="table" and type(MetaUpgradeData)=="table" and GameState and GameState.ShrineUpgrades
+end
+function V.send(spec)
+    if not known() then return end
+    spec.vows = V.encode(ShrineUpgradeOrder, MetaUpgradeData, GameState.ShrineUpgrades)
+end
+function V.read(spec)
+    if not known() or not spec then return end
+    return V.decode(ShrineUpgradeOrder, MetaUpgradeData, spec.vows)
+end
+function V.block(spec)
+    if not known() or not spec then return end
+    local ranks = V.read(spec)
+    if not ranks then return "Waiting for the host's vows" end
+    if not spec.tb and not V.canEquip(ranks, MetaUpgradeData, GameState.MetaUpgradeCostCache, GameState.MaxMetaUpgradeCostCache) then
+        local percent = MetaUpgradeData.LimitGraspShrineUpgrade.Ranks[ranks.LimitGraspShrineUpgrade].ChangeValue
+        return "The host's vow limits Grasp to " .. percent .. "% - adjust your Arcana"
+    end
+end
+local function allowed(fear)
+    if fear == 0 then return true end
+    if not NamedRequirementsData or not NamedRequirementsData.ShrineUnlocked then return false end
+    return IsGameStateEligible(nil, { NamedRequirements = { "ShrineUnlocked" } }) and GetMaxShrinePoints() >= fear
+end
+
+-- Keep the guest's shrine untouched. Only the current run remembers the loan.
+local loan, owner, starting, extracting
+local function active()
+    return loan and (starting or (owner == CurrentRun and not CurrentHubRoom)) and loan or nil
+end
+local function refresh()
+    if not known() or not ShrineUpgradeExtractValues then return end
+    extracting = true
+    for _,name in ipairs(ShrineUpgradeOrder) do ShrineUpgradeExtractValues(name) end
+    extracting = nil
+    if not starting and CurrentRun and not CurrentHubRoom and CurrentRun.Hero then
+        for _,mod in pairs(CurrentRun.Hero.IncomingDamageModifiers or {}) do
+            if mod.Name=="EnemyDamageShrineUpgrade" then
+                mod.NonTrapDamageTakenMultiplier=MetaUpgradeData.EnemyDamageShrineUpgrade.ChangeValue
+            end
+        end
+    end
+end
+function V.release()
+    if not loan then return end
+    loan, owner, starting = nil, nil, nil
+    refresh()
+end
+function V.begin(spec)
+    V.release()
+    local ranks,fear=V.read(spec)
+    if not ranks then return end
+    loan={ranks=ranks, fear=fear, credit=allowed(fear), text=spec.vows}
+    starting=true
+    if not loan.credit then MP_Sync.notify("The host's Fear exceeds your unlocks - no Fear credit this run","fear") end
+    refresh()
+end
+function V.bind()
+    if not starting or not loan or not CurrentRun then return end
+    owner=CurrentRun
+    owner.MPSharedVows=loan.text
+    if owner.MPNoFear then loan.credit=false end
+    owner.MPNoFear=not loan.credit or nil
+    starting=nil
+    refresh()
+end
+function V.resume()
+    if not CurrentRun or CurrentHubRoom or not CurrentRun.MPSharedVows or owner==CurrentRun then return end
+    local ranks,fear=V.read({vows=CurrentRun.MPSharedVows})
+    if not ranks then return end
+    loan={ranks=ranks,fear=fear,credit=not CurrentRun.MPNoFear,text=CurrentRun.MPSharedVows}
+    owner=CurrentRun
+    refresh()
+end
+function V.enter(spec)
+    if starting then return end
+    if owner==CurrentRun and loan and spec and loan.text==spec.vows then return end
+    V.begin(spec)
+    V.bind()
+    if loan then CurrentRun.ActiveBiomeTimer=GetNumShrineUpgrades("BiomeSpeedShrineUpgrade")>0 end
+end
+function V.rank(base,name,...)
+    local l=active()
+    if not l or l.ranks[name]==nil then return base(name,...) end
+    if not extracting and CurrentRun and CurrentRun.ShrineUpgradesDisabled and CurrentRun.ShrineUpgradesDisabled[name] then return 0 end
+    return l.ranks[name]
+end
+function V.value(base,name,...)
+    local l=active()
+    if not l or l.ranks[name]==nil then return base(name,...) end
+    local rank=l.ranks[name]
+    local data=MetaUpgradeData[name]
+    if rank==0 or (CurrentRun and CurrentRun.ShrineUpgradesDisabled and CurrentRun.ShrineUpgradesDisabled[name]) then return data.InactiveChangeValue end
+    return data.Ranks[rank].ChangeValue
+end
+
+-- Only synchronous accounting calls see this projection. Restore even if another
+-- mod throws. Never hold a foreign shrine table across a save or a presentation.
+local function account(base,...)
+    local l=active()
+    if not l and CurrentRun and CurrentRun.MPNoFear and not CurrentHubRoom then l={credit=false} end
+    if not l then return base(...) end
+    local old,points=GameState.ShrineUpgrades,GameState.SpentShrinePointsCache
+    GameState.ShrineUpgrades=l.credit and l.ranks or {}
+    GameState.SpentShrinePointsCache=l.credit and l.fear or 0
+    local result=table.pack(pcall(base,...))
+    GameState.ShrineUpgrades,GameState.SpentShrinePointsCache=old,points
+    if not result[1] then error(result[2],0) end
+    return table.unpack(result,2,result.n)
+end
+function V.disconnected()
+    if not owner or owner~=CurrentRun or not loan then return end
+    -- A Trial must keep its authored difficulty until the game returns the kit.
+    if owner.ActiveBounty then return end
+    owner.MPSharedVows=nil
+    V.release()
+    CurrentRun.ActiveBiomeTimer=GetNumShrineUpgrades("BiomeSpeedShrineUpgrade")>0
+end
+function V.install(hook)
+    net.onPartyStop=V.disconnected
+    local function wrap(name,f) if type(game[name])=="function" then hook(name,f) end end
+    wrap("GetNumShrineUpgrades",V.rank)
+    wrap("GetShrineUpgradeChangeValue",V.value)
+    wrap("RunStateInit",function(base,...)
+        local result=table.pack(base(...))
+        if starting then V.bind() else V.resume() end
+        return table.unpack(result,1,result.n)
+    end)
+    wrap("RecordRunStats",account)
+    wrap("GetTotalSpentShrinePoints",function(base,...)
+        local l=active()
+        if l then return l.credit and l.fear or 0 end
+        return base(...)
+    end)
+    wrap("IsGameStateEligible",function(base,source,req,...)
+        local l=active()
+        if l and req and type(source)=="table" and (source.CompleteGameStateRequirements==req or source.UnlockGameStateRequirements==req and source.Encounters) then
+            return account(base,source,req,...)
+        end
+        return base(source,req,...)
+    end)
+    for _,name in ipairs({"CheckShrineBounties","MarkShrineBountyComplete","UseMetaRewardStand","IsMetaRewardStandEligible"}) do
+        wrap(name,function(base,...)
+            local l=active()
+            if (l and not l.credit) or (CurrentRun and CurrentRun.MPNoFear and not CurrentHubRoom) then return false end
+            return base(...)
+        end)
+    end
+    wrap("SetupHeroObject",function(base,room,...)
+        if CurrentHubRoom and room==CurrentHubRoom then V.release() end
+        return base(room,...)
+    end)
+end
+return V

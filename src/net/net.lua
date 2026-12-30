@@ -22,8 +22,8 @@
 
 local Net = {}
 
-Net.PROTOCOL = 625          -- bump when peers on different versions can't play together
-Net.MOD_VERSION = "0.9.36"
+Net.PROTOCOL = 627          -- bump when peers on different versions can't play together
+Net.MOD_VERSION = "0.9.40"
 Net.MAX_PLAYERS = 4
 Net.DEFAULT_PORT = 27777
 Net.TIMEOUT = 30          -- seconds of silence before a peer is dropped
@@ -261,6 +261,11 @@ local function hostHandle(msg, ip, port)
 				:format(name, key, theirs or "0.1.4 or older", tostring(msg.v), Net.PROTOCOL))
 			return
 		end
+		local blocked = Net.partyBlock and Net.partyBlock()
+		if blocked then
+			udp:sendto(Codec.encode({ t = "reject", why = blocked }), ip, port)
+			return
+		end
 		local cn = tonumber(msg.cn)
 		if slot then
 			if links[slot].sid == cn then
@@ -484,6 +489,13 @@ function Net.localAddresses()
 end
 
 function Net.host(port, name, transport)
+	local blocked = Net.partyBlock and Net.partyBlock()
+	if blocked then
+		if transport then transport:close() end
+		Net.status = blocked
+		log(blocked)
+		return false, blocked
+	end
 	Net.stop()
 	logged = {}
 	port = tonumber(port) or Net.DEFAULT_PORT
@@ -511,6 +523,13 @@ function Net.host(port, name, transport)
 end
 
 function Net.join(address, port, name, transport)
+	local blocked = Net.partyBlock and Net.partyBlock()
+	if blocked then
+		if transport then transport:close() end
+		Net.status = blocked
+		log(blocked)
+		return false, blocked
+	end
 	Net.stop()
 	logged = {}
 	port = tonumber(port) or Net.DEFAULT_PORT
@@ -575,6 +594,7 @@ function Net.stop(silent)
 	Net.addresses = {}
 	setPlayers({})
 	Net.status = "Offline"
+	if was and Net.onPartyStop then Net.onPartyStop() end
 	if was and not silent then log(was == "host" and "closed the lobby" or "disconnected") end
 end
 

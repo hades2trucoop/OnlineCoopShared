@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.9.40]
+
+Update the whole party together. Back up your saves first.
+
+- Fixed a victory timing issue that could leave players without Chaos Trial credit after killing the final boss. Repeated victory messages count only once.
+- Guests now use inactive Vow effects when the game disables Vows.
+- Fixed a spectator getting stuck during the Zagreus phase change. This remains an experimental build. A spectator may see Typhon linger at 1 HP until room completion arrives.
+
+## [0.9.38 preview]
+
+Update everyone to protocol 627.
+
+- The host's vows set the combat rules. If the party's Fear exceeds your unlocked maximum, you can still win without earning a Fear record or Testament. Adjust Arcana before joining when the host limits Grasp.
+- Charon's Zagreus contract follows the host's roll and requires party-wide access. Vote on it like any other door.
+- All four random Chaos Trials use personal kit rolls and shared vows. The game keeps each player's own Trial eligibility, streaks and rewards.
+
+## [0.9.37]
+
+Update the whole party to protocol 626. Dream runs stay solo. The party sees a notice when someone tries the Dream door, and joining a Dream is blocked.
+
 ## [0.9.36]
 
 Everyone in the party needs this version. It does not connect to 0.9.31 or older.

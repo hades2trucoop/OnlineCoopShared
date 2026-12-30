@@ -27,6 +27,10 @@ local function world(slot)
     end
     function e.SetupHeroObject(room) e.equipped=e.GameState.PrimaryWeaponName end
     function e.DeathAreaRoomTransition(room) e.CurrentHubRoom=room e.SetupHeroObject(room) return 42 end
+    function e.StartOver(args) e.launched=args.ActiveBounty end
+    function e.DeepCopyTable(t) local out={} for k,v in pairs(t) do out[k]=type(v)=="table" and e.DeepCopyTable(v) or v end return out end
+    function e.AddResource(_,n) e.reward=(e.reward or 0)+n end
+    function e.CheckRandomBounties() e.drops=(e.drops or 0)+1 end
     assert(load(files["game/trials.lua"],"@trials","t",e))()
     e.MP_Trials.install(function(n,f) local b=e[n] e[n]=function(...) return f(b,...) end end)
     return e
@@ -102,4 +106,48 @@ do
     p.MP_Net.isActive=function() return false end
     p.StoredGameStateInit({PrimaryWeaponName="WeaponTorch"})
     p.DeathAreaRoomTransition({Name="Hub_Main"}) assert(p.restores==2 and p.StoredGameState)
+end
+
+for _,route in ipairs({"Surface","Underworld"}) do
+ for level=1,2 do
+    local name="PackageBountyRandom"..route.."_Difficulty"..level
+    local fear=level==1 and 0 or 20
+    local function setup(slot)
+        local p=world(slot)
+        p.ConsumableData={GemPointsBigDrop={AddResources={GemPoints=50}}}
+        p.BountyData[name]={Name=name,RandomBountyStreakEligible=true,IsPackagedBounty=true,
+            RandomShrineUpgradePointTotal=fear,UnlockGameStateRequirements={true},Encounters={"Final"},
+            LootOptions={{Name="GemPointsBigDrop",Overrides=level==1 and {AddResources={GemPoints=40}} or {}}}}
+        assert(p.MP_Trials.mine():find("Random"..route.."_Difficulty"..level))
+        p.MP_Vows={read=function(s) return {vow=2},s.cost end}
+        p.MP_Sync.hostRoute.start={tb=name,cost=fear}
+        p.CurrentRun.CurrentRoom={Encounter={Name="Final"}}
+        return p
+    end
+    local p=setup(2)
+    p.MP_Sync.hostRoute.start.cost=fear+1
+    p.StartPackagedBounty({},{Data=p.BountyData[name]}) assert(#p.started==0)
+    p.MP_Sync.hostRoute.start.cost=fear
+    p.StartPackagedBounty({},{Data=p.BountyData[name]}) assert(#p.started==1)
+    p.StoredGameStateInit({PrimaryWeaponName="Original"})
+    p.GameState.LastAwardTrait="Personal"
+    p.StartOver({ActiveBounty=name})
+    assert(p.launched==name and p.GameState.ShrineUpgrades.vow==2 and p.GameState.LastAwardTrait=="Personal")
+    p.CurrentHubRoom=nil p.CurrentRun.ActiveBounty=name
+    p.MP_Trials.checkpoint()
+    local saved=p.DeepCopyTable(p.CurrentRun)
+    local q=setup(2)
+    q.CurrentRun=saved q.MP_Trials.recover()
+    q.DeathAreaRoomTransition({Name="Hub_Main"})
+    assert(q.equipped=="Original" and q.restores==1 and not q.CurrentRun.MPTrialKit)
+    p.MP_Party.down={} p.CheckRandomBounties() assert(not p.drops)
+    p.CurrentRun.BountyCleared=true -- RecordRunCleared precedes UnlockRoomExits
+    assert(p.CheckPackagedBountyCompletion())
+    assert(p.CheckPackagedBountyCompletion() and p.won==1 and p.CurrentRun.MPTrialCredited==name)
+    assert(p.reward==(level==1 and 40 or 50))
+    p.MP_Trials.rewardFallen(p.CurrentRun,p.BountyData[name])
+    assert(p.reward==(level==1 and 40 or 50))
+    local s=setup(1) s.CurrentRun.ActiveBounty=name
+    s.CheckRandomBounties() s.CheckRandomBounties() assert(s.drops==1 and not s.reward)
+ end
 end
