@@ -33,7 +33,7 @@ for _,count in ipairs({2,3,4}) do
         for i=1,math.floor(secs/0.05) do
             for slot,p in ipairs(peers) do
                 local h=p.CurrentRun.Hero
-                p.MP_Net.sendState({x=slot*100,y=0,hp=h.Health,mh=100,mp=h.Mana,mm=50,m="F_Combat08",fr="test",ir=true,dp=3,
+                p.MP_Net.sendState({x=slot*100,y=0,hp=h.Health,mh=100,mp=h.Mana,mm=50,m="F_Combat08",fr="test",ir=true,dp=3,bt=slot*10.5,tp=slot==2 or nil,
                     dead=h.IsDead or false,dn=p.MP_Party.down and true or nil,bz=p.MP_Sync.guard("c",p.MP_Party.choosing) or nil})
                 for o in pairs(p.MP_Sync.remote) do p.MP_Sync.ghosts[o]=p.MP_Sync.ghosts[o] or {id=20+o,x=o*100,y=0} p.pos[20+o]={X=o*100,Y=0} end
             end
@@ -78,6 +78,7 @@ for _,count in ipairs({2,3,4}) do
     assert(g.killed==0 and g.MP_Party.down)
     run(5)
     assert(h.MP_Sync.remote[2].dn)
+    assert(h.MP_Sync.remote[2].bt==21 and h.MP_Sync.remote[2].tp==true and g.MP_Sync.remote[1].bt==10.5 and g.MP_Sync.remote[1].tp==false,"the countdown got lost on the way")
     local list=g.MP_Party.standing()
     assert(#list==count-1)
     local first=g.MP_Party.down.watch
@@ -109,6 +110,9 @@ for _,count in ipairs({2,3,4}) do
     g.MP_Party.hudTick() assert(created==total and updates==bars)
     g.MP_Sync.remote[1].hp=19
     g.MP_Party.hudTick() assert(created==total and updates==2*(count-1)+1)
+    -- a new map took it along: it is drawn again
+    g.MP_Sync.gen=(g.MP_Sync.gen or 0)+1 run(3) g.MP_Party.hudTick() assert(created>=2*total and g.MP_Party.hudVisible,"the panel is gone")
+    dead=dead+total created,dead=created-dead,0
     g.MP_Party.clearHUD() assert(dead==created and not g.MP_Party.hudVisible)
     -- no token, no revival; then one
     assert(not h.MP_Party.useToken()) run(0.5) assert(g.MP_Party.down)
@@ -191,6 +195,21 @@ for _,count in ipairs({2,3,4}) do
         host.er=true host.dp=2 g.MP_Sync.followEris() assert(spawns==0)
         host.dp=3 g.MP_Sync.followEris() g.MP_Sync.followEris()
         assert(spawns==1 and checked==1,"Eris "..spawns) g.MapState.RoomRequiredObjects[10]=nil
+        for _,region in ipairs({"H_Intro","I_Intro"}) do
+            r.Name=region
+            g.RoomData[region]=g.RoomData.G_Intro
+            r.MPErisSeen,r.MPErisRequested=nil,nil
+            host.m=region
+            local prev=spawns
+            g.MP_Party.down={}
+            g.MP_Sync.followEris()
+            assert(spawns==prev)
+            g.MP_Party.down=nil
+            g.MP_Sync.followEris()
+            g.MP_Sync.followEris()
+            assert(spawns==prev+1 and checked==spawns,region)
+            g.MapState.RoomRequiredObjects[10]=nil
+        end
         r.Name=old
     end
     do
@@ -216,6 +235,23 @@ for _,count in ipairs({2,3,4}) do
         run(0.6)
         assert(not h.MP_Party.down and g.MP_Party.tokens()+peers[3].MP_Party.tokens()==1)
         h.Kill(h.CurrentRun.Hero,{AttackerName="Guard",DamageAmount=5}) run(2.5)
+    end
+    do
+        local P=g.MP_Party
+        g.CurrentRun.MPTokens=1
+        local tag=g.MP_Sync.own.runTag()
+        P.asked={owner=g.CurrentRun,slot=1,t=g.rom.socket.gettime()-7,seq=121}
+        P.tick()
+        assert(P.asked,"slow revive lost its reservation")
+        local reply={e="risen",by=2,run=tag,request=120}
+        P.receive(1,reply)
+        assert(P.tokens()==1 and P.asked,"old acknowledgement spent token")
+        reply.request=121 P.receive(1,reply)
+        assert(P.tokens()==0 and not P.asked,"late revival must spend a token")
+        g.CurrentRun.MPTokens=1
+        P.receive(1,reply)
+        assert(P.tokens()==1,"duplicate charged a second token")
+        g.CurrentRun.MPTokens=0
     end
     -- A fallen spectator receives the Trial win while allies return home.
     local party=h.MP_Party

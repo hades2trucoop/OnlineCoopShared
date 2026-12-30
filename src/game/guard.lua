@@ -458,6 +458,12 @@ function G.install(hook)
             return base(args,...)
         end)
     end
+    if type(game.Stop)=="function" then
+        hook("Stop", function(base,args,...)
+            if sync().guard("stops", MP_Combat.stops, args) then return end
+            return base(args,...)
+        end)
+    end
     hook("AIFireProjectile", function(base, u, data, ...)
         local result = sync().guard("combatShot", MP_Combat.shot, u, data, ...)
         if result == true then return end

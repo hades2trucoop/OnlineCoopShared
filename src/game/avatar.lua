@@ -203,8 +203,8 @@ function A.aiming(weapon)
 end
 
 -- The circle on the ground where a cast or hex will land while it is held
--- (TargetReticleAnimation in PlayerWeapons.sjson). It follows the mouse, no
--- farther than the weapon reaches; without a mouse the engine keeps the spot
+-- (TargetReticleAnimation in PlayerWeapons.sjson). It follows the mouse, a leap
+-- no farther than it reaches; without a mouse the engine keeps the spot
 -- to itself, so it is drawn where it starts: some way ahead of her.
 local function aimSpot(h)
 	local p = GetLocation({ Id = hero().ObjectId })
@@ -345,7 +345,10 @@ function A.charging(args)
 				v = ok and tonumber(v)
 				return v and v > 1 and v < 5000 and v or nil
 			end
-			A.held.mark, A.held.reach, A.held.ahead = A.swapped(mark), number("WeaponRange"), number("ManualAimingInitialOffset") or 300
+			-- A thrown cast goes to the mouse wherever that is; its WeaponRange is only
+			-- for playing without one. How far it flies then is up to the shot itself.
+			local thrown = args.name:match("Cast") ~= nil
+			A.held.mark, A.held.reach, A.held.ahead = A.swapped(mark), not thrown and number("WeaponRange") or nil, number("ManualAimingInitialOffset") or 300
 			MP_Sync.guard("marking", A.marking)
 		end
 	end
@@ -1488,8 +1491,28 @@ end
 
 -- Each friend's model as they last described it, for every body made for them.
 A.wardrobe = {}
+-- An outfit from another mod (its textures are named "author-Mod/...") needs that
+-- mod's files. Without them the friend stood there as a black shape, so the usual
+-- dress is shown instead. The same goes for colours mixed by hand: they are only
+-- on that friend's own disk, under a name that means something else here.
+function A.hasLook(v)
+	local pack = v:match("^([%w_]+%-[%w_]+)/")
+	if not pack then return true end
+	if v:match("Custom/custom$") then return false end
+	for guid, m in pairs(rom and rom.mods or {}) do
+		if type(guid) == "string" and pack:sub(1, #guid) == guid and guid:find("-", 1, true) then
+			local set = type(m) == "table" and rawget(m, "config")
+			return not (type(set) == "table" and set.enabled == false)
+		end
+	end
+	return false
+end
 local function wear(g, m)
 	local v = m.v
+	if m.p == "GrannyTexture" and not A.hasLook(v) then
+		if not A.toldLook then A.toldLook = true MP_Sync.logLine("A friend wears " .. v:sub(1, 60) .. ", which isn't installed here: shown in the usual dress") end
+		v = ""
+	end
 	if m.p == "GrannyModel" and v == "Default" then v = "Melinoe_Mesh" end
 	A.replay(SetThingProperty, { Property = m.p, Value = v, OriginalAttachmentModel = m.o, AttachmentMeshName = m.am, DestinationId = g.id })
 	if m.p ~= "GrannyModel" or g.model == v then return end

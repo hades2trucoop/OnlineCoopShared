@@ -23,7 +23,7 @@
 local Net = {}
 
 Net.PROTOCOL = 627          -- bump when peers on different versions can't play together
-Net.MOD_VERSION = "0.9.40"
+Net.MOD_VERSION = "0.9.56"
 Net.MAX_PLAYERS = 4
 Net.DEFAULT_PORT = 27777
 Net.TIMEOUT = 30          -- seconds of silence before a peer is dropped

@@ -108,6 +108,33 @@ function P.receiveReach(from,m)
     r.reach=r.reach or {}
     if m.n>=1 and m.n<=64 then r.reach[m.n]=m.slot end
 end
+-- Back in Ephyra's hub: which of its shades stand there now is the host's roll,
+-- not one of each player's own. Whoever arrives first waits for word a moment,
+-- and the word may come before this world is there.
+function P.receiveBack(from,m)
+    if from~=1 or net.isHost() or type(m.rk)~="string" or type(m.n)~="string" or not (m.n=="Empty" or m.n:match("^HubReturn%w+$")) then return end
+    P.back={rk=m.rk,n=m.n}
+end
+function P.reload(base,current,args,...)
+    if type(current)~="table" or config.SharedCombat==false or not MP_Sync.room.key or not MP_Sync.route.runId or not net.isActive() then return base(current,args,...) end
+    local key=MP_Sync.own.roomKey(current)
+    local function begin(enc)
+        if enc.Name~="Empty" then enc.MPHost={key=key..":back:"..enc.Name,prefix="back/"} end
+        thread(StartEncounter,CurrentRun,current,enc)
+    end
+    if net.isHost() then
+        local enc=ChooseEncounter(CurrentRun,current,args)
+        net.sendEvent({e="back",rk=key,n=enc.Name})
+        return begin(enc)
+    end
+    thread(function()
+        local deadline=now()+8
+        while CurrentRun.CurrentRoom==current and now()<deadline and not (P.back and P.back.rk==key) do wait(0.1) end
+        if CurrentRun.CurrentRoom~=current or current.Leaving then return end
+        local data=P.back and P.back.rk==key and EncounterData[P.back.n]
+        begin(data and SetupEncounter(data,current) or ChooseEncounter(CurrentRun,current,args))
+    end)
+end
 -- The hero's id in the arguments of such a script becomes that player's.
 local function aimed(a,...)
     local scope=contexts[coroutine.running()]
@@ -845,6 +872,7 @@ function P.install(hook)
             return scoped(base,kind,room and room.Name,data and (data.ObstacleName or data.Name),source,...)
         end)
     end
+    wrap("CheckReloadEncounters",P.reload)
     -- Waves a boss starts (Hecate's and Cerberus' helpers) are no room encounter,
     -- so they had no shared key: each world placed its own, and hits on them
     -- were matched by kind alone.

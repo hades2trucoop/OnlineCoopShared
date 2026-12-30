@@ -153,12 +153,70 @@ function T.lockFight(enc)
 	end
 	enc.MPHost = { key = L().roomKey(here()) .. ":lock:" .. tostring(lock.door.ObjectId), prefix = "lock" .. tostring(lock.door.ObjectId) .. "/",
 		cr = spec.cr, sm = spec.sm }
+	-- kept for a friend who arrives later
+	if type(T.fought) ~= "table" or T.fought.room ~= here() then T.fought = { room = here() } end
+	T.fought[lock.door.ObjectId] = spec
+end
+
+-- Who arrives later sees the locks as they were at first. They ask once, and
+-- hear which are open by now and which fight is going on.
+function T.lockTick()
+	local room = here()
+	if not shared() or not room or T.lockAsked == room or room.Leaving or MP_Party.down or not net.isActive() then return end
+	for _, door in pairs(MapState and MapState.OfferedExitDoors or {}) do
+		if type(door) == "table" and T.lockReady(door) then
+			T.lockAsked = room
+			L().send({ e = "lock", ask = true, rk = L().roomKey(room) })
+			return
+		end
+	end
+end
+
+local function answerLocks()
+	local list = T.fought
+	if type(list) ~= "table" or list.room ~= here() then return end
+	for id, spec in pairs(list) do
+		local door = id ~= "room" and lockedDoor(id)
+		if door then
+			local m = { e = "lock", rk = L().roomKey(here()), id = id }
+			if door.EncounterCost == nil then
+				m.open = true
+			else
+				for k, v in pairs(spec) do if m[k] == nil then m[k] = v end end
+			end
+			L().send(m)
+		end
+	end
+end
+
+-- A friend has won this one already.
+local function openLock(door)
+	door.EncounterCost = nil
+	local function unlock() StopAnimation({ DestinationId = door.ObjectId, Names = { "OceanusManholeLockIdleGlow", "OceanusManholeLockIdle", "OceanusManholeLockIdleIn" } }) end
+	unlock()
+	-- its boards may only just be appearing, and go on to the next picture by themselves
+	thread(function()
+		local room = here()
+		for _ = 1, 4 do
+			wait(0.75)
+			if here() ~= room then return end
+			unlock()
+		end
+	end)
+	CreateAnimation({ DestinationId = door.ObjectId, Name = "OceanusManholeUnlock", Group = "FX_Terrain_Top" })
+	if door.Room and door.Room.ChosenRewardType ~= "Shop" and HasHeroTraitValue("AllowDoorReroll") then door.CanBeRerolled = true end
+	CreateDoorRewardPreview(door)
+	thread(ExitDoorUnlockedPresentation, door)
+	RefreshUseButton(door.ObjectId, door)
 end
 
 function T.onLock(from, m)
-	if not shared() or m.rk ~= L().roomKey(here()) or MP_Party.down then return end
+	if not shared() or m.rk ~= L().roomKey(here()) then return end
+	if m.ask then answerLocks() return end
+	if MP_Party.down then return end
 	local room, door = here(), lockedDoor(m.id)
 	if not door or door.EncounterCost == nil or door.EncounterCostStarted then return end
+	if m.open then openLock(door) return end
 	S().notify(L().playerName(from) .. " tried a locked door - fight together")
 	thread(function()
 		local t = clock()
@@ -341,15 +399,42 @@ end
 
 -- ------------------------------------------------------------------------
 
-function T.tick()
-	S().guard("sharedGateTick", T.gateTick)
+-- ------------------------------------------------- fights further into a room
+-- At Olympus' gate the fight waits until someone comes near a spot, in each game
+-- for its own player: one fought alone while the others stood there with nobody
+-- to fight. Whoever is there first starts it for everyone.
+T.nearBy, T.nearWaits = {}, {}
+function T.near(base, encounter, args, ...)
+	if not shared() or config.SharedCombat == false or type(encounter) ~= "table" or type(args) ~= "table" or not here() then return base(encounter, args, ...) end
+	local k = L().roomKey(here()) .. "|" .. tostring(encounter.Name) .. "|" .. tostring(args.DestinationId)
+	if T.nearBy[k] then return end
+	T.nearWaits[k] = tostring(encounter.Name) .. "WithinDistanceOf" .. tostring(args.DestinationId)
+	base(encounter, args, ...)
+	T.nearWaits[k] = nil
+	if not T.nearBy[k] then
+		T.nearBy[k] = true
+		L().send({ e = "near", k = k })
+	end
+end
+function T.onNear(_, m)
+	if type(m.k) ~= "string" or #m.k > 200 or T.nearBy[m.k] then return end
+	T.nearCount = (T.nearCount or 0) + 1
+	if T.nearCount > 60 then T.nearBy, T.nearCount = {}, 0 end
+	T.nearBy[m.k] = true
+	if T.nearWaits[m.k] then notifyExistingWaiters(T.nearWaits[m.k]) end
 end
 
-T.events = { cocoon = T.onCocoon, trove = T.onTrove, gate = T.onGate, god = T.onGod, lock = T.onLock }
+function T.tick()
+	S().guard("sharedGateTick", T.gateTick)
+	S().guard("lockTick", T.lockTick)
+end
+
+T.events = { cocoon = T.onCocoon, trove = T.onTrove, gate = T.onGate, god = T.onGod, lock = T.onLock, near = T.onNear }
 
 function T.install(hook)
 	hook("SetupArachneCombatEncounter", T.placeCocoons)
 	hook("StartChallengeEncounter", T.startTrove)
+	hook("WaitForWithinDistance", T.near)
 	hook("StartEncounter", function(base, run, room, enc, ...)
 		S().guard("lockFight", T.lockFight, enc)
 		return base(run, room, enc, ...)

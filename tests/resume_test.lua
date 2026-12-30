@@ -412,11 +412,23 @@ end
 for host=1,1 do
     quit()
     for i=1,3 do boot(i,s[i]) end
+    -- what the hold waits for is on the screen, not only in the mod's menu
+    local shown,black,n={},true,0
+    do local p=peers[1] p.ScreenWidth,p.ScreenHeight=1920,1080
+        p.FadeOut=function() black=true end p.FadeIn=function() black=false end
+        p.CreateScreenObstacle=function(a) n=n+1 shown[90000+n]=a.Name return 90000+n end
+        p.CreateTextBox=function(a) if shown[a.Id] then shown[a.Id]=a.Text end end p.ModifyTextBox=p.CreateTextBox
+        local old=p.Destroy p.Destroy=function(a,...) if type(a)=="table" and shown[a.Id] then shown[a.Id]=nil return end if old then return old(a,...) end end
+        p.SetScaleX=p.SetScaleX or function() end p.SetScaleY=p.SetScaleY or function() end p.SetColor=p.SetColor or function() end end
+    local function reads(what) for _,v in pairs(shown) do if tostring(v):find(what,1,true) then return true end end return false end
     for i=1,3 do local p=peers[i] p.thread(p.StartRoom,p.CurrentRun,p.CurrentRun.CurrentRoom) end
     step(20)
     for i=1,3 do assert(#peers[i].entered==0 and peers[i].blocks.OnlineCoopHold and #peers[i].MP_Sync.holdLines()==3,"room not held "..i) end
+    peers[1].MP_Sync.gen=peers[1].MP_Sync.gen+1 -- the room is counted while it waits
     link(host,{2})
     step(200)
+    assert(not black and reads("Saved co-op run") and reads("Waiting for P3"),"a black screen without a word")
+    assert(not reads("mod menu"),"an old line stayed")
     assert(#peers[1].entered==0 and #peers[2].entered==0,"started without P3")
     assert(peers[1].MP_Sync.holdLines()[2]:find("P3"),peers[1].MP_Sync.holdLines()[2])
     assert(peers[3].MP_Net.join("10.0.0.1",27777,"P3"))
@@ -426,6 +438,7 @@ for host=1,1 do
         assert(#p.entered==1 and p.entered[1].party==3 and not p.blocks.OnlineCoopHold and not p.MP_Sync.hold,"didn't go on "..i.." entered="..#p.entered.." party="..tostring(p.entered[1] and p.entered[1].party).." hold="..tostring(p.MP_Sync.hold).." log="..table.concat(p.MP_Sync.log," / "))
         assert(p.MP_Sync.route.runId==4242 and p.MP_Sync.room.key=="4242:6:F_Combat08",tostring(p.MP_Sync.room.key))
     end
+    assert(next(shown)==nil and black and not peers[1].MP_Sync.holdShown,"the waiting lines stayed over the game")
     for i=2,3 do
         local hr=peers[i].MP_Sync.hostRoute
         assert(hr.runId==4242 and hr.start.bd==3 and hr.exits[5].room=="F_Combat08" and hr.seeds[5]==1005)

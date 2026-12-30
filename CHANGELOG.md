@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.9.56]
+
+Update the whole party. It still connects to 0.9.40 (protocol 627), but the fixes only work between players who have 0.9.56.
+
+Builds and curses
+
+- Curses work together: wounds (Ares) and marks (Artemis, the raven, Hades) from one player count for everyone's damage and critical hits, and curses from different players count together for Origination.
+- Hitch, Blitz and Froth also react to the hits of teammates.
+- An enemy that one player turns into a sheep is a sheep for everyone, and a cast holds enemies in every game.
+
+Vows and Trials
+
+- The Vow of Time has one countdown for the whole party. It stands still while anybody is choosing something, talking or loading, and is shown above the party panel.
+- Joining a random Chaos Trial after its first room no longer stops the game with an error.
+- A friend's hit takes the hit shields of a vow off for everyone.
+
+Enemies and bosses
+
+- Enemies and bosses walk, run and face the same way on every screen.
+- Boss health bars, stages and defeats stay together, also for a fallen player and for someone whose boss fell behind.
+- Hits on the Shadow-Spiller in its fog count for everyone.
+- Olympus' entrance starts its fight for the whole party.
+
+Party
+
+- Joining late works in rooms with two fights, and fights that the others have won are skipped for someone who comes back.
+- Revive Tokens: exactly one is spent for each revival, also when two friends offer one or the answer comes late. After using yours you can buy a new one. Charon's sign shows when you already carry one.
+- The party panel no longer goes missing in some rooms, names no longer cover each other, and messages no longer overlap.
+- City of Ephyra, Oceanus' trapdoors and thrown casts look the same for everyone.
+- Outfits of the MelSkin mod show for friends who have it, and as the usual dress for friends who don't.
+
 ## [0.9.40]
 
 Update the whole party together. Back up your saves first.

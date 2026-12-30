@@ -15,6 +15,7 @@ Experimental, unofficial fan mod. Windows, Steam version of the game.
 - Play fixed and random Chaos Trials together. Everyone needs to unlock the selected Trial. Random Trials roll each player's equipment separately.
 - The host sets the party's Vows. Your own unlocks still determine Fear credit.
 - Vote on Charon's Zagreus contract when everyone has access. Dreams remain solo.
+- Curses, casts and boons that react to them work together across the party.
 - See your friends' builds in your boon list.
 - Enemy health grows with the size of the party.
 - Shared runs can be continued another day.

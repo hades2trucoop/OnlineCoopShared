@@ -87,6 +87,17 @@ for _,count in ipairs({2,3,4}) do
     g.MP_Sync.afterLocalDamage(g.boss,true,5,0)
     run(0.6)
     for i,p in ipairs(peers) do assert(p.boss.Health==0,"boss "..i.." "..p.boss.Health) end
+    -- and for a fallen player as well: they can't strike him themselves
+    do local q=peers[count]
+        for i,p in ipairs(peers) do p.boss.Health=p==g and 0 or 40 p.boss.InTransition=nil p.boss.MPFell=nil p.boss.MPFinishing=nil p.boss.finishLogged=nil end
+        if q~=g then
+            q.MP_Party.down={}
+            g.MP_Sync.afterLocalDamage(g.boss,true,5,0)
+            run(0.8)
+            assert(q.boss.Health==0,"the fallen player's boss stayed in his first life "..q.boss.Health)
+            q.MP_Party.down=nil
+        end
+    end
     -- the host's place for a new enemy
     h.unit={Name="Rat",ObjectId=95,MPSpawnKey="w#1.1",MPReg=key,OccupyingSpawnPointId=33} h.pos[95]={X=500,Y=600}
     h.MP_Sync.shareSpots({h.unit})
@@ -236,6 +247,69 @@ for _,count in ipairs({2,3,4}) do
         for i=1,#peers do assert(seen[i].on==(i==2 and 0 or 1) and seen[i].off==0,"glow "..i.." "..seen[i].on.." "..seen[i].off) end
         peers[2].glowU.ActiveEffects.DamageEchoEffect=nil
         for _=1,10 do for _,p in ipairs(peers) do p.MP_Effects.tick() end run(0.1) end
+        local p=peers[1]
+        local E,u=p.MP_Effects,p.glowU
+        local orig={Burn=true}
+        u.VulnerabilityEffects=orig
+        p.EffectData.DamageEchoEffect.DisplaySuffix="Amplify"
+        p.EffectData.DamageEchoEffect.EffectData.IsVulnerabilityEffect=true
+        p.EffectData.AmplifyKnockbackEffect={DisplaySuffix="Froth",EffectData={IsVulnerabilityEffect=true}}
+        local function snap(seq,code)
+            E.receiveGlow(2,{rk=p.MP_Sync.room.key,sk="glow1",n=u.Name,seq=seq,g=code})
+        end
+        snap(80,"ZF")
+        local hero=p.CurrentRun.Hero
+        local function check(a,v)
+            assert(v.VulnerabilityEffects.Burn and v.VulnerabilityEffects.Amplify and v.VulnerabilityEffects.Froth)
+            return 7,nil,9
+        end
+        local a,b,c=E.partyDamage(check,hero,u)
+        assert(a==7 and b==nil and c==9 and u.VulnerabilityEffects==orig and not orig.Froth)
+        assert(not pcall(E.partyDamage,error,hero,u) and u.VulnerabilityEffects==orig)
+        snap(81,"")
+        snap(80,"ZF")
+        assert(E.partyDamage(function(a,v) return v.VulnerabilityEffects end,hero,u)==orig)
+        snap(82,"F")
+        u.CurrentPhase=2
+        assert(E.partyDamage(function(a,v) return v.VulnerabilityEffects end,hero,u)==orig)
+        u.CurrentPhase=nil
+        local offs={} for i=1,#peers do offs[i]=seen[i].off end
+        -- a boon that asks for a friend's curse by name finds it, only while the damage is worked out
+        for _,n in ipairs({"AresStatus","ArtemisBoonHuntersMark","RavenFamiliarMark","HadesSweepEffect","ImpactSlow"}) do p.EffectData[n]=p.EffectData[n] or {EffectData={}} end
+        snap(90,"RMC")
+        local mine={BurnEffect=2} u.ActiveEffects=mine
+        E.partyDamage(function(a,v) assert(v.ActiveEffects.AresStatus and v.ActiveEffects.ArtemisBoonHuntersMark and v.ActiveEffects.ImpactSlow and v.ActiveEffects.BurnEffect==2 and not v.ActiveEffects.RavenFamiliarMark) end,hero,u)
+        assert(u.ActiveEffects==mine and not mine.AresStatus)
+        snap(91,"RX") E.partyDamage(function(a,v) assert(v.ActiveEffects.ArtemisBoonHuntersMark) end,hero,u) -- an unknown letter is no news
+        -- a friend's hit feeds this player's Hitch, Blitz and Froth: once, and never twice for one hit
+        local fed={H=0,Z=0,F=0}
+        p.ProcessDamageShare=function(x,m) assert(x==u and not m.PureDamage) fed.H=fed.H+m.DamageAmount end
+        p.DamageEchoProcess=function(x,m) fed.Z=fed.Z+m.DamageAmount end p.CheckPoseidonFont=function(x,m) assert(m.SourceProjectile) fed.F=fed.F+1 end
+        u.ActiveEffects={DamageShareEffect=1,DamageEchoEffect=1,AmplifyKnockbackEffect=1}
+        snap(92,"") E.fedBy(u,2,40) run(0.1) assert(fed.H==40 and fed.Z==40 and fed.F==1)
+        snap(93,"HZ") E.fedBy(u,2,40) run(0.1) assert(fed.H==40 and fed.Z==40 and fed.F==2,"the hitter feeds his own")
+        E.fedBy(u,2,0) assert(fed.F==2)
+        assert(E.isEcho({PureDamage=true}) and E.isEcho({SourceProjectile="PoseidonEffectFont"}) and not E.isEcho({SourceWeapon="WeaponStaffSwing"}))
+        u.ActiveEffects={} u.MPGlowIn=nil
+        -- one player's cast holds the enemy in every game, stops with it, and nobody passes it back
+        do
+            local held={}
+            for i,q in ipairs(peers) do held[i]=0 q.glowU.MPGlowIn=nil q.glowU.ActiveEffects={}
+                q.EffectData.ImpactSlow={DataProperties={Type="SPEED",Modifier=0.05,Duration=0.2}} q.EffectData.ImpactGrip={DataProperties={Type="GRIP"}}
+                local old=q.ApplyEffect
+                q.ApplyEffect=function(m,...) if m.EffectName=="ImpactSlow" and m.DestinationId==q.glowU.ObjectId then held[i]=held[i]+1 q.glowU.ActiveEffects.ImpactSlow=1 return end return old and old(m,...) end end
+            peers[2].glowU.ActiveEffects.ImpactSlow=1
+            for _=1,12 do for _,q in ipairs(peers) do q.MP_Effects.tick() end run(0.13) end
+            for i=1,#peers do assert(i==2 and held[i]==0 or i~=2 and held[i]>=6,"hold "..i.." "..held[i]) end
+            peers[2].glowU.ActiveEffects.ImpactSlow=nil
+            for i,q in ipairs(peers) do if i~=2 then q.glowU.ActiveEffects.ImpactSlow=nil end end
+            for _=1,6 do for _,q in ipairs(peers) do q.MP_Effects.tick() end run(0.13) end
+            local before={table.unpack(held)}
+            for i,q in ipairs(peers) do q.glowU.ActiveEffects.ImpactSlow=nil end
+            for _=1,12 do for _,q in ipairs(peers) do q.MP_Effects.tick() end run(0.13) end
+            for i=1,#peers do assert(held[i]==before[i],"still held "..i) q=peers[i] q.glowU.ActiveEffects={} q.glowU.MPGlowIn=nil end
+        end
+        for i=1,#peers do seen[i].off=offs[i] end
         for i=1,#peers do assert(seen[i].off==(i==2 and 0 or 1),"glow stays "..i) table.remove(peers[i].MP_Sync.room.units) peers[i].MP_Sync.room.byKey.glow1=nil end
     end
     -- a beam that mends the host's boss mends everyone's, and only by the host's ticks
@@ -284,8 +358,155 @@ for _,count in ipairs({2,3,4}) do
     end
     local function hit(n,o) peers[2].net.sendEvent({e="dmg",rk=h.MP_Sync.room.key,l="2."..n,n="Post",a=5,mh=100,x=90000,y=90000,o=o}) run(0.6) end
     if not peers[2].net then for _,p in ipairs(peers) do p.net=p.MP_Net end end
+    -- a boss walks the host's way on a friend's screen, and stands when the host's does
+    do local g=peers[2] local C=g.MP_Combat local going=false local moves,stops={},0
+        local old={g.IsMoving,g.Stop,C.moveBase,g.SpawnObstacle,g.Teleport,g.IdExists} local spot
+        g.IsMoving=function() return going end g.Stop=function() going=false stops=stops+1 end
+        C.moveBase=function(a) going=true moves[#moves+1]=a end
+        g.SpawnObstacle=function(a) spot={x=a.LocationX,y=a.LocationY} return 7777 end
+        g.Teleport=function(a) if a.Id==7777 then spot={x=a.OffsetX,y=a.OffsetY} end end g.IdExists=function() return true end
+        local u={Name="Zagreus",IsBoss=true,ObjectId=591,Health=50,MaxHealth=100,CombatKey="Z:1",MPReg=g.MP_Sync.room.key}
+        g.ActiveEnemies[591]=u
+        local function pose(m) m.e="pose" m.x,m.y=1000,1000 u.CombatPose,u.CombatHostAt=m,g.MP_Net.now() C.stride(u,m) end
+        assert(not C.walks({Id=591,DestinationId=1}),"no word from the host yet: its own way")
+        pose({still=true,vx=0,vy=0}) assert(#moves==0)
+        assert(C.walks({Id=591,DestinationId=1}),"its own AI still sent the boss elsewhere")
+        pose({vx=300,vy=0}) assert(#moves==1 and moves[1].DestinationId==7777 and spot.x==1400 and spot.y==1000)
+        pose({vx=300,vy=20}) assert(#moves==1 and C.stops({Id=591}),"one walk while the way stays") u.MPGoing=u.MPGoing-1 pose({vx=0,vy=300}) assert(#moves==2 and spot.x==1000 and spot.y==1400,"another way, another walk")
+        u.WarnTime=g.MP_Net.now() assert(not C.stops({Id=591}),"an attack may halt it") u.WarnTime=nil
+        pose({still=true,vx=0,vy=0}) assert(stops==1 and not going,"ran on the spot")
+        u.CombatHostAt=g.MP_Net.now()-2 assert(not C.walks({Id=591,DestinationId=1}),"the host fell silent")
+        g.ActiveEnemies[591]=nil
+        g.IsMoving,g.Stop,C.moveBase,g.SpawnObstacle,g.Teleport,g.IdExists=table.unpack(old,1,6)
+    end
+    -- a late arrival may come into a room of two fights once the last one is won
+    do local S=h.MP_Sync local z={Name="Main",EncounterType="Default",LastEncounter=true}
+        local r={Name="P_Combat05",MultipleEncountersData={{},{}},ExitsUnlocked=true,Encounter=z}
+        assert(S.roomSettled(r),"a won room of two fights stays closed to late arrivals")
+        r.ExitsUnlocked=nil assert(not S.roomSettled(r)) r.ExitsUnlocked=true z.LastEncounter=nil assert(not S.roomSettled(r))
+    end
+    -- back in a room of two fights the others have won: neither is fought again
+    do local S=h.MP_Sync local cur=h.CurrentRun.CurrentRoom local room=S.room
+        local keep={cur.Encounter,cur.Encounters,cur.MultipleEncountersData,room.ref,room.forced,room.wonSent,S.won[room.key]}
+        local cages=cur.CageRewards cur.CageRewards=nil
+        local a={Name="Pre",EncounterType="Default"} local z={Name="Main",EncounterType="Default",LastEncounter=true}
+        cur.Encounters={a,z} cur.MultipleEncountersData={{},{}} cur.Encounter=a room.ref=cur
+        S.won[room.key]={t=h.MP_Net.now()-9,from=2,en="Challenge"}
+        assert(not S.skipWonFight(a),"a won challenge is not this room's win")
+        S.won[room.key].en="Main"
+        do local copy={Name="Pre",EncounterType="Default"} cur.Encounter=copy assert(S.skipWonFight(copy),"a loaded save holds a copy of the fight") cur.Encounter=a end
+        assert(S.skipWonFight(a) and a.SpawnsSkipped,"the first fight had to be won alone")
+        cur.Encounter=z assert(S.skipWonFight(z) and z.SpawnsSkipped,"the last fight had to be won alone")
+        cur.CageRewards=cages
+        cur.Encounter,cur.Encounters,cur.MultipleEncountersData,room.ref,room.forced,room.wonSent,S.won[room.key]=table.unpack(keep,1,7)
+    end
+    -- one player's keepsake skips a fight: everyone hears of it at once
+    do local S=h.MP_Sync local cur=h.CurrentRun.CurrentRoom local room=S.room
+        local keep={cur.Encounter,cur.Encounters,cur.MultipleEncountersData,room.ref,room.forced,room.wonSent,S.won[room.key]}
+        local cages,sent,old=cur.CageRewards,{},h.MP_Net.sendEvent cur.CageRewards=nil
+        h.MP_Net.sendEvent=function(m,...) if m.e=="won" then sent[#sent+1]=m end return old(m,...) end
+        local a={Name="Pre",EncounterType="Default"} local z={Name="Main",EncounterType="Default"}
+        cur.Encounters={a,z} cur.MultipleEncountersData={{},{}} cur.Encounter=a room.ref=cur room.wonSent=nil S.won[room.key]=nil
+        S.checkSkipped() assert(#sent==0,"nothing was skipped yet")
+        a.SpawnsSkipped=true S.checkSkipped() assert(#sent==0,"its second fight is still to come")
+        z.SpawnsSkipped=true S.checkSkipped() S.checkSkipped()
+        assert(#sent==1 and sent[1].en=="Main" and sent[1].sk and sent[1].rk==room.key,"the others weren't told of the skip")
+        -- the other side: no grace, there are no kills on their way
+        a.SpawnsSkipped,z.SpawnsSkipped,a.InProgress=nil,nil,true
+        S.won[room.key]={t=h.MP_Net.now(),from=2,en="Main",sk=true} room.forced=nil
+        S.processWon() assert(a.ForceEnd,"a skipped fight went on for seconds")
+        cur.Encounter=z z.LastEncounter=true assert(S.skipWonFight(z) and z.SpawnsSkipped,"the second fight had to be fought")
+        h.MP_Net.sendEvent=old cur.CageRewards=cages
+        cur.Encounter,cur.Encounters,cur.MultipleEncountersData,room.ref,room.forced,room.wonSent,S.won[room.key]=table.unpack(keep,1,7)
+    end
+    do local R=h.MP_Sync.riftRoom local old=h.RoomSetData -- Zagreus' room is not Asphodel
+        h.RoomSetData={Anomaly={BaseAnomaly={},B_Combat01={}},C={C_Boss01={}}}
+        assert(R({Name="B_Combat01",ExitFunctionName="AnomalyExitPresentation"}),"the rift counts as a rift")
+        assert(not R({Name="C_Boss01",ExitFunctionName="AnomalyExitPresentation"}),"Zagreus' room offers no Asphodel skip")
+        h.RoomSetData=old
+    end
+    -- a friend's outfit from a mod that isn't here: the usual dress, not a black shape
+    do local L=h.MP_Avatar.hasLook local old=h.rom.mods
+        h.rom.mods={["Local-OnlineCoopShared"]={}}
+        assert(L("") and L("Default") and L("Models/Melinoe/Melinoe_ArachneArmorB"))
+        assert(not L("zerp-MelSkin/Chaos"),"an outfit that isn't installed")
+        h.rom.mods["zerp-MelSkin"]={config={enabled=true}} assert(L("zerp-MelSkin/Chaos") and not L("zerp-MelSkinCustom/custom"))
+        h.rom.mods["zerp-MelSkin"].config.enabled=false assert(not L("zerp-MelSkin/Chaos"))
+        h.rom.mods=old
+    end
+    -- health set by a friend's word is drawn too, not only stored
+    do local drawn=0 local old=h.UpdateHealthBar h.UpdateHealthBar=function(u,n,args) assert(args.Force) drawn=drawn+1 end
+        local b={Name="Hecate",IsBoss=true,ObjectId=590,Health=60,MaxHealth=100,HasHealthBar=true,AIEndHealthThreshold=0.5,AIStageActive=1,CurrentPhase=1,ActivationFinished=true,CombatKey="Hecate:1",MPReg=h.MP_Sync.room.key}
+        h.ActiveEnemies[590]=b table.insert(h.MP_Sync.room.units,b)
+        local reached=h.AIHealthThresholdReached h.AIHealthThresholdReached=function(u) u.ReachedAIStageEnd=true end
+        h.thread(function() h.MP_Sync.applyPhase({rk=h.MP_Sync.room.key,n="Hecate",th=0.5,ai=1,stage=1}) end) run(0.3)
+        assert(b.Health==50 and drawn>0,"the bar was left where it stood "..b.Health.." "..drawn)
+        h.UpdateHealthBar=old h.AIHealthThresholdReached=reached h.ActiveEnemies[590]=nil table.remove(h.MP_Sync.room.units)
+    end
+    -- Eris has 40000 health: a point above the border isn't past it, whoever is left behind follows, and a beaten boss goes down for all
+    do local g=peers[2] local S=h.MP_Sync local rk=S.room.key local ended,fell={},{}
+        local old={} for i,p in ipairs({h,g}) do
+            old[i]={p.AIHealthThresholdReached,p.Damage,p.UpdateHealthBar}
+            p.UpdateHealthBar=function() end
+            p.AIHealthThresholdReached=function(u) ended[i]=(ended[i] or 0)+1 u.AIStageActive=u.AIStageActive+1 u.AIEndHealthThreshold=({0.68,0.36,0})[u.AIStageActive] end
+            p.Damage=function(u) fell[i]=true u.Health=0 u.IsDead=true end
+            p.eris={Name="Eris",IsBoss=true,ObjectId=592,Health=27288,MaxHealth=40000,AIEndHealthThreshold=0.68,AIStageActive=1,ActivationFinished=true,CombatKey="Eris:1",MPReg=rk,Checkpoint={seq=1,stage="nil/1/0.68",acks={},open=true}}
+            p.ActiveEnemies[592]=p.eris table.insert(p.MP_Sync.room.units,p.eris) p.MP_Sync.room.combatUnits=p.MP_Sync.room.combatUnits or {} p.MP_Sync.room.combatUnits["Eris:1"]=p.eris end
+        local function word(hp) g.thread(function() g.MP_Sync.compareHealth(1,{key="Eris:1",stage="nil/1/0.68",hp=hp,mh=40000,ai=1}) end) run(0.2) end
+        word(27201) word(27201) word(27201) assert(not ended[2],"went on alone")
+        word(27200) word(27200) assert(ended[2]==1,"did not follow the host's end of the stage")
+        local function late() h.thread(function() h.MP_Combat.ready(2,{rk=rk,key="Eris:1",stage="nil/2/0.36",seq=1}) end) end
+        late() run(1.5) late() run(0.2) assert(not ended[1],"no time for the usual word") run(2) late() run(0.3) assert(ended[1]==1,"the host stayed behind")
+        h.eris.AIStageActive,h.eris.AIEndHealthThreshold,h.eris.SharedThreshold=1,0.68,nil ended[1]=0
+        h.thread(function() S.catchUp(S.room,h.eris) end) run(4) assert(ended[1]==2 and fell[1],"the host had to finish her alone "..ended[1])
+        for i,p in ipairs({h,g}) do p.AIHealthThresholdReached,p.Damage,p.UpdateHealthBar=table.unpack(old[i],1,3) p.ActiveEnemies[592]=nil p.MP_Sync.room.combatUnits["Eris:1"]=nil
+            for k=#p.MP_Sync.room.units,1,-1 do if p.MP_Sync.room.units[k]==p.eris then table.remove(p.MP_Sync.room.units,k) end end end
+    end
+    -- hit shields: a friend's hit takes one off here too, and no health goes with it
+    local function shot(m) m.e,m.rk,m.l,m.n,m.mh,m.x,m.y,m.o="dmg",h.MP_Sync.room.key,"2.899","Post",100,90000,90000,502 peers[2].net.sendEvent(m) run(0.6) end
+    h.posts[2].HitShields=3
+    shot({a=0,sh=1,hs=2}) assert(h.posts[2].HitShields==2 and h.posts[2].Health==100,"shield not shared")
+    shot({a=0,sh=1,hs=1}) assert(h.posts[2].HitShields==1)
+    shot({a=4,hs=1}) assert(h.posts[2].HitShields==1 and h.posts[2].Health==96,"a curse goes past the shield")
+    shot({a=6}) assert(h.posts[2].HitShields==0 and h.posts[2].Health==90,"the shield outlived the friend's")
+    h.posts[2].Health=100
+    -- and one's own shielded hit is told
+    do local p=peers[2] local u=p.posts[1] u.HitShields=1 local seen
+        local old=p.MP_Net.sendEvent
+        p.MP_Sync.afterLocalDamage(u,true,100,nil,2) run(0.6)
+        assert(h.posts[1].Health==100)
+        h.posts[1].HitShields=2 u.HitShields=0 p.MP_Sync.afterLocalDamage(u,true,100,nil,1) run(0.6)
+        assert(h.posts[1].HitShields==1,"own broken shield not told "..tostring(h.posts[1].HitShields))
+    end
     hit(900,502) assert(h.posts[2].Health==95 and h.posts[1].Health==100,"hit on the wrong post "..h.posts[1].Health.."/"..h.posts[2].Health)
     h.MP_Sync.room.byLid["2.901"]=h.posts[1] hit(901,502) assert(h.posts[2].Health==90 and h.posts[1].Health==100,"a wrong pairing stayed")
+    -- the host's hub holds one god three times: so does a friend's; only a stand-in for another god isn't doubled
+    do local g=peers[2] local old={g.GetEligibleLootNames,g.SetupRoomReward,g.LootData} local pick="ZeusUpgrade"
+        g.LootData={DemeterUpgrade={},ZeusUpgrade={},HeraUpgrade={}} g.GetEligibleLootNames=function() return {"DemeterUpgrade","ZeusUpgrade"} end
+        g.SetupRoomReward=function(_,r) if not r.ForceLootName then r.ForceLootName=pick end end
+        local chosen={} local function door(god) local r={Name="N_Combat01"} assert(g.MP_Sync.giveReward(r,{room="N_Combat01",rew="Boon",store="RunProgress",god=god},{chosen=chosen})) return r.ForceLootName end
+        assert(door("DemeterUpgrade")=="DemeterUpgrade") local again=door("DemeterUpgrade") assert(again=="DemeterUpgrade","the host's second door of that god became "..again)
+        assert(door("HeraUpgrade")=="ZeusUpgrade") pick="ApolloUpgrade" assert(door("ZeusUpgrade")=="ApolloUpgrade","the stand-in's god came twice")
+        g.GetEligibleLootNames,g.SetupRoomReward,g.LootData=table.unpack(old,1,3)
+    end
+    -- back in Ephyra's hub: everyone meets the shades the host's game rolled, also who was there first
+    do local got={} local old={}
+        for i,p in ipairs(peers) do old[i]={p.ChooseEncounter,p.SetupEncounter,p.StartEncounter,p.EncounterData}
+            p.EncounterData={HubReturnSpawners01={Name="HubReturnSpawners01"},HubReturnZombieStatue01={Name="HubReturnZombieStatue01"}}
+            p.ChooseEncounter=function() return {Name=i==1 and "HubReturnSpawners01" or "HubReturnZombieStatue01"} end
+            p.SetupEncounter=function(d) return {Name=d.Name} end p.StartEncounter=function(_,_,e) got[i]=e end end
+        local function back(p) p.MP_Patterns.reload(function() error("rolled alone") end,p.CurrentRun.CurrentRoom,{}) end
+        back(peers[2]) run(0.5) assert(not got[2],"did not wait for the host's")
+        back(peers[1]) for i=3,#peers do run(0.3) back(peers[i]) end run(0.5)
+        for i=1,#peers do assert(got[i] and got[i].Name=="HubReturnSpawners01" and got[i].MPHost.key==got[1].MPHost.key and got[i].MPHost.prefix=="back/","other shades in world "..i) end
+        for i,p in ipairs(peers) do p.ChooseEncounter,p.SetupEncounter,p.StartEncounter,p.EncounterData=table.unpack(old[i],1,4) end
+    end
+    -- a Fog Emitter: only one's own place in the fog decides, a friend inside it hurts him here too
+    do local u=h.posts[2] u.InvulnerableFlags={Generic=true} hit(902,502) assert(u.Health==90,"an untouchable enemy was hurt")
+        u.DefaultAIData={FogRadius=725} hit(903,502) assert(u.Health==85,"a friend's hit from inside the fog was lost")
+        u.InvulnerableFlags={Generic=true,Other=true} hit(904,502) assert(u.Health==85)
+        u.InvulnerableFlags,u.DefaultAIData={},nil u.Health=90
+    end
     for _,p in ipairs(peers) do for k=1,2 do p.ActiveEnemies[500+k]=nil end for i=#p.MP_Sync.room.units,1,-1 do if p.MP_Sync.room.units[i].Name=="Post" then table.remove(p.MP_Sync.room.units,i) end end end
     -- the next enemy of a wave comes when the host's does, however long that takes
     run(1)

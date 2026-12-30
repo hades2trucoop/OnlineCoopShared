@@ -1228,9 +1228,58 @@ end
 function C.walks(args)
     if type(args)~="table" or not args.Id or net.isHost() then return false end
     local u=ActiveEnemies and ActiveEnemies[args.Id]
-    if not u or not u.MPStill or u.IsBoss or not active(u) or not fresh(u) then return false end
+    if u and u.IsBoss then return C.strides(u) and not args.Speed and not args.Duration end
+    if not u or not active(u) or not fresh(u) or not u.MPStill and (args.Speed or args.Duration or not C.strides(u)) then return false end
     u.MPWalk,u.MPWalkAt=args,now()
     return true
+end
+
+-- A boss's walk: here its own AI sent it after someone of its own, while its
+-- place was drawn along the host's way. It ran sideways, late, and went on
+-- running on the spot once the host's stood. It walks the host's way now, when
+-- the host's does; the engine picks its running and stopping by itself.
+-- The others do the same: up to nine in ten pictures showed some of them slide.
+function C.strides(u)
+    return (u.IsBoss or not u.MPHelper and u.CombatPose and not u.CombatPose.hid) and C.moveBase and IsMoving and not net.isHost() and u.CombatPose and u.CombatPose.e
+        and active(u) and fresh(u) and not scripted(u) and not u.IsStationary and not u.ImmuneToDisplacement or false
+end
+-- Its own AI's halt in the middle of the host's walk: a hiccup, he set off anew.
+function C.stops(args)
+    if type(args)~="table" or type(args.Id)~="number" or net.isHost() then return false end
+    local u=ActiveEnemies and ActiveEnemies[args.Id]
+    return u and u.CombatPose and u.MPGoing and C.strides(u) and not u.CombatPose.still
+        and now()-(u.WarnTime or 0)>0.3 or false
+end
+function C.stride(u,m)
+    if not C.strides(u) then u.MPGoing=nil return end
+    local id,t=u.ObjectId,now()
+    if m.still then
+        if IsMoving({Id=id}) then pcall(Stop,{Id=id}) end
+        u.MPGoing=nil
+        return
+    end
+    local vx,vy=m.vx,m.vy
+    if not finite(vx) or not finite(vy) then return end
+    local v=math.sqrt(vx*vx+vy*vy)
+    if v<60 then return end
+    local ux,uy=vx/v,vy/v
+    local x,y=m.x+ux*400,m.y+uy*400
+    local spot=u.MPStride
+    if not spot or IdExists and not IdExists({Id=spot}) then
+        spot=SpawnObstacle({Name="InvisibleTarget",LocationX=x,LocationY=y})
+        if not spot then return end
+        u.MPStride,u.MPGoing=spot,nil
+    else Teleport({Id=spot,OffsetX=x,OffsetY=y}) end
+    -- the engine plans a walk once: another way, another walk
+    local way=u.MPWay
+    if not u.MPGoing or t-u.MPGoing>0.15 and not IsMoving({Id=id})
+        or t-u.MPGoing>0.1 and way and way.x*ux+way.y*uy<0.97 then
+        u.MPGoing,u.MPWay=t,{x=ux,y=uy}
+        pcall(C.moveBase,{Id=id,DestinationId=spot,SuccessDistance=10})
+    end
+    -- and faces as over there: some of them turn towards someone while they run
+    local _,_,a=C.between(m,u.CombatHostAt,0.07)
+    if finite(a) then C.turn(u,a,true) end
 end
 
 local function turned(a,b) return (a-b+180)%360-180 end
@@ -1296,7 +1345,13 @@ local function place(u,m,exact)
     local dx,dy = x-p.X,y-p.Y
     if not exact and not m.hid then dx,dy=C.ahead(u,m,dx,dy) end
     local d = dx*dx+dy*dy
-    if not exact and not u.IsBoss then C.halt(u,m) end
+    if not exact then
+        if u.IsBoss then C.stride(u,m)
+        elseif C.strides(u) then
+            u.MPStill=m.still or nil
+            C.stride(u,m)
+        else C.halt(u,m) end
+    end
     if d > ((exact or not u.MPStill or (m.vx or 0)~=0 or (m.vy or 0)~=0) and (C.pull and 0.05 or 1) or 36) and not u.ImmuneToDisplacement and not u.IsStationary then
         -- Spread large walking corrections over several game ticks.
         -- Preserve exact wind-up positions for attack telegraphs.
@@ -1388,6 +1443,18 @@ function C.ready(from,m)
     end
     u.StagePeers=u.StagePeers or {}
     u.StagePeers[from]=m.stage
+    -- A friend's boss is stages ahead for some seconds: word of an ended stage got lost.
+    local ph,ai=m.stage:match("^(.-)/(.-)/")
+    ai=tonumber(ai)
+    if ai and ph==tostring(u.CurrentPhase) and tonumber(u.AIStageActive) and ai>u.AIStageActive then
+        local k,t=stageKey(u),now()
+        if u.MPLate~=k then u.MPLate,u.MPLateAt=k,t
+        elseif t-u.MPLateAt>3 then
+            u.MPLateAt=t
+            MP_Sync.logLine(("%s was left behind in stage %s, %s's is in %d"):format(tostring(u.Name),tostring(u.AIStageActive),MP_Sync.own.playerName(from),ai))
+            MP_Sync.nextStage(u)
+        end
+    end
     -- Replay only a threshold already reached here, for the exact stage the guest is on.
     local past=u.CoopPhases and u.CoopPhases[m.stage]
     if past and config.ShareBossPhases and past.rk==r.key then
@@ -1713,7 +1780,7 @@ function C.tick()
                 end
             elseif not net.isHost() and fresh(u) and sameStage(u,u.CombatPose) then
                 if t-(C.glided or -1)>0.1 then place(u,u.CombatPose,false) end
-            elseif u.MPStill then
+            elseif u.MPStill or u.MPWalk then
                 C.release(u)
             end
         end

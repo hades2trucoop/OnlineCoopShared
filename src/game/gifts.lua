@@ -57,7 +57,16 @@ function G.step(way, heldFor)
 	G.chosen = math.max(1, math.min(n, gold(), G.MOST))
 end
 
+function G.reserved()
+    for _, gift in ipairs(CurrentRun and CurrentRun.MPGifts or {}) do
+        if gift.k == "token" then return true end
+    end
+    return false
+end
+
 function G.give(to, kind)
+    if kind ~= "gold" and kind ~= "token" then return false end
+    if kind == "token" and (MP_Party.asked or G.reserved()) then return false end
 	local n = kind == "token" and 1 or G.amount()
 	if MP_Party.down or n < 1 or (kind == "token" and MP_Party.tokens() < 1) then return false end
 	local ok = false
@@ -92,25 +101,37 @@ function G.receive(from, m)
 	if not seen[m.id] then
 		local n = tonumber(m.a) or 0
 		if m.k == "token" then
-			CurrentRun.MPTokens = MP_Party.tokens() + 1
+            -- A second sender may still see an outdated empty slot. Remember
+            -- a refusal too, so a retry cannot deliver it after a revival.
+            if MP_Party.down or MP_Party.tokens() > 0 or G.reserved() or not G.inShop() then
+                seen[m.id] = "returned"
+            else
+                CurrentRun.MPTokens = 1
 			S().notify(L().playerName(from) .. " gave you a Revive Token")
+            end
 		elseif m.k == "gold" and n >= 1 and n <= G.MOST then
 			AddResource("Money", math.floor(n), "OnlineCoopGift")
 			S().notify(L().playerName(from) .. " gave you " .. math.floor(n) .. " gold")
 		else
 			return
 		end
-		seen[m.id] = true
+		seen[m.id] = seen[m.id] or true
 	end
-	L().send({ e = "giftOk", run = L().runTag(), id = m.id, to = from })
+	L().send({ e = "giftOk", run = L().runTag(), id = m.id, to = from, returned = seen[m.id] == "returned" or nil })
 end
 
 function G.confirmed(from, m)
-	if m.to ~= L().me() or not CurrentRun then return end
+	if m.to ~= L().me() or not CurrentRun or m.run ~= L().runTag() then return end
 	for i, g in ipairs(CurrentRun.MPGifts or {}) do
 		if g.id == m.id and g.to == from then
 			table.remove(CurrentRun.MPGifts, i)
-			MP_Stats.add("gifts", 1)
+			if g.k == "token" and m.returned then
+                CurrentRun.MPTokens = MP_Party.tokens() + 1
+                S().notify("Your Revive Token was returned")
+                G.redraw = true
+                return
+            end
+            MP_Stats.add("gifts", 1)
 			S().notify("You gave " .. L().playerName(from) .. (g.k == "token" and " a Revive Token" or " " .. g.a .. " gold"))
 			G.redraw = true
 			return

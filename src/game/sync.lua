@@ -175,7 +175,10 @@ local function notify(text, key)
 				end
 				layer = "MP_Notice"
 			end
-			thread(InCombatText, hero.ObjectId, text, 2.5, { SkipFlash = true, FontSize = 22, OffsetY = -140 - line * 44, Group = layer })
+			-- the first rises the way the game's do; one above it only a little, or it
+			-- would float right through the one that is up already
+			local rise = line > 0 and 12 or 100
+			thread(InCombatText, hero.ObjectId, text, 2.5, { SkipFlash = true, FontSize = 22, OffsetY = -240 - line * 52 + rise, RiseDistance = rise, Group = layer })
 		end
 	end)
 end
@@ -569,9 +572,10 @@ local function keepsakeGod()
 	return nil
 end
 
-local function chosenHas(chosen, god)
+-- own: only a god this world picked itself where the host has another one.
+local function chosenHas(chosen, god, own)
 	for _, r in pairs(type(chosen) == "table" and chosen or {}) do
-		if type(r) == "table" and r.RewardType == "Boon" and r.ForceLootName == god then return true end
+		if type(r) == "table" and r.RewardType == "Boon" and r.ForceLootName == god and (not own or r.MPOwnGod) then return true end
 	end
 	return false
 end
@@ -590,14 +594,17 @@ end
 Sync.godOffered = godOffered
 
 -- The host's god for a Boon here, or nil to let this world pick one: when its
--- run can't offer that god, when another reward here already has it, or when
--- this world's keepsake picks this Boon's god (the first Boon offered without it).
-local function godFor(god, chosen)
-	if not godOffered(god) or chosenHas(chosen, god) then return nil end
+-- run can't offer that god, when it stands in for another of the host's here
+-- already, or when this world's keepsake picks this Boon's god (the first Boon
+-- offered without it). The host's own rewards may hold one god more than once:
+-- Ephyra's hub had three doors of Demeter. wheel: those never repeat a god.
+local function godFor(god, chosen, wheel)
+	if not godOffered(god) or chosenHas(chosen, god, not wheel) then return nil end
 	local keep = keepsakeGod()
 	if keep ~= nil and keep ~= god and not chosenHas(chosen, keep) then return nil end
 	return god
 end
+Sync.godFor = godFor
 
 -- ----------------------------------------------------------- reward cages
 --
@@ -677,6 +684,7 @@ local function makeCages(room, count, kinds, gods, chosen)
 			cageRoom.ChosenRewardType = kind
 			local god = kind == "Boon" and godFor(gods and gods[i], chosen) or nil
 			if god then cageRoom.ForceLootName = god end
+			cageRoom.MPOwnGod = kind == "Boon" and not god or nil
 			ok = pcall(SetupRoomReward, CurrentRun, cageRoom, chosen, args)
 		end
 		if not ok then
@@ -684,10 +692,11 @@ local function makeCages(room, count, kinds, gods, chosen)
 			cageRoom = cageRoomFor()
 			local rolled, rolledKind = pcall(ChooseRoomReward, CurrentRun, cageRoom, cageRoom.RewardStoreName, chosen)
 			cageRoom.ChosenRewardType = rolled and rolledKind or nil
+			cageRoom.MPOwnGod = cageRoom.ChosenRewardType == "Boon" or nil
 			-- nil: the game picks one as the cage spawns (RoomLogic.lua:5699)
 			if cageRoom.ChosenRewardType ~= nil then pcall(SetupRoomReward, CurrentRun, cageRoom, chosen, args) end
 		end
-		local reward = { RewardType = cageRoom.ChosenRewardType, ForceLootName = cageRoom.ForceLootName }
+		local reward = { RewardType = cageRoom.ChosenRewardType, ForceLootName = cageRoom.ForceLootName, MPOwnGod = cageRoom.MPOwnGod }
 		chosen[#chosen + 1] = reward
 		cages[#cages + 1] = reward
 	end
@@ -728,7 +737,7 @@ function Sync.giveCages(room, spec, prev, chosen)
 		if same then
 			if type(chosen) == "table" then
 				for _, c in ipairs(room.CageRewards) do
-					chosen[#chosen + 1] = { RewardType = c.RewardType, ForceLootName = c.ForceLootName }
+					chosen[#chosen + 1] = { RewardType = c.RewardType, ForceLootName = c.ForceLootName, MPOwnGod = c.MPOwnGod }
 				end
 			end
 			return
@@ -926,14 +935,17 @@ local function giveReward(room, spec, opts)
 	local chosen = opts.chosen or {}
 	local god = spec.rew == "Boon" and godFor(spec.god, chosen) or nil
 	if god then room.ForceLootName = god end
+	room.MPOwnGod = spec.rew == "Boon" and not god or nil
 	local ok, err = pcall(SetupRoomReward, CurrentRun, room, chosen, { Door = opts.door, IgnoreForceLootName = room.IgnoreForceLootName })
 	if not ok then
 		logLine("could not set up " .. tostring(spec.rew) .. " here: " .. tostring(err))
 		return false
 	end
-	chosen[#chosen + 1] = { RewardType = room.ChosenRewardType, ForceLootName = room.ForceLootName }
+	chosen[#chosen + 1] = { RewardType = room.ChosenRewardType, ForceLootName = room.ForceLootName, MPOwnGod = room.MPOwnGod }
 	return true
 end
+
+Sync.giveReward = giveReward
 
 -- Build a room table matching the host's (spec): its room, its encounter when
 -- that was sent, its reward and god (see giveReward), its rolls (shops, Chaos
@@ -1237,10 +1249,10 @@ local function matchedRewards(door)
 		local r = other.Room
 		if other ~= door and other.MPDoorKey ~= nil and type(r) == "table" then
 			if r.ChosenRewardType ~= nil then
-				chosen[#chosen + 1] = { RewardType = r.ChosenRewardType, ForceLootName = r.ForceLootName }
+				chosen[#chosen + 1] = { RewardType = r.ChosenRewardType, ForceLootName = r.ForceLootName, MPOwnGod = r.MPOwnGod }
 			end
 			for _, c in ipairs(type(r.CageRewards) == "table" and r.CageRewards or {}) do
-				if type(c) == "table" then chosen[#chosen + 1] = { RewardType = c.RewardType, ForceLootName = c.ForceLootName } end
+				if type(c) == "table" then chosen[#chosen + 1] = { RewardType = c.RewardType, ForceLootName = c.ForceLootName, MPOwnGod = c.MPOwnGod } end
 			end
 		end
 	end
@@ -1567,7 +1579,7 @@ function Sync.wheelGod(run, room, chosen, args)
 	local w = wheelsNow(run)
 	if not w or room ~= w.room or type(args) ~= "table" or not args.AlwaysSetupForceLootName or args.ChosenRewardType ~= "Boon" then return end
 	if w.msg["k" .. w.chosen] ~= "Boon" then return end
-	local god = godFor(w.msg["g" .. w.chosen], chosen)
+	local god = godFor(w.msg["g" .. w.chosen], chosen, true)
 	if god then room.ForceLootName = god end
 end
 
@@ -2145,7 +2157,7 @@ function Sync.sawSpark(u, name, args)
 	if x and y then u.MPSparkAt = { math.floor(x + 0.5), math.floor(y + 0.5), math.floor((tonumber(args.ImpactLocationZ) or 0) + 0.5) } end
 end
 
-local function queueDamage(room, unit, amount)
+local function queueDamage(room, unit, amount, shields, echo)
 	local fresh = not unit.MPLid
 	local lid = lidOf(room, unit)
 	local p = Sync.outDmg[lid]
@@ -2154,6 +2166,8 @@ local function queueDamage(room, unit, amount)
 		Sync.outDmg[lid] = p
 	end
 	p.a = p.a + amount
+	if echo then p.ps = (p.ps or 0) + amount end
+	p.sh = (p.sh or 0) + (shields or 0)
 	-- A new id goes out at once, so a friend hitting the same enemy is less
 	-- likely to name it too before hearing of it.
 	if fresh then flushDamage(true) end
@@ -2177,7 +2191,8 @@ flushDamage = function(force)
 			local spark = u.MPSpark or not force and "-" or nil
 			local at = spark and spark ~= "-" and u.MPSparkAt or {}
 			u.MPSpark, u.MPSparkAt = nil, nil
-			send(withKnew({ e = "dmg", rk = p.room.key, l = lid, n = u.Name, a = p.a, mh = tonumber(u.MaxHealth), x = x, y = y,
+			send(withKnew({ e = "dmg", rk = p.room.key, l = lid, n = u.Name, a = p.a, ps = p.ps, mh = tonumber(u.MaxHealth), x = x, y = y,
+				sh = (p.sh or 0) > 0 and p.sh or nil, hs = (tonumber(u.HitShields) or 0) > 0 and u.HitShields or nil,
 				w = isWave(u) or nil, sk = u.MPSpawnKey, ck = eyeKey(u), fx = spark, ix = at[1], iy = at[2], iz = at[3] }, u))
 			p.room.stats.hitsOut = p.room.stats.hitsOut + 1
 		end
@@ -2199,7 +2214,7 @@ local function sendKill(room, unit, others)
 	room.stats.killsOut = room.stats.killsOut + 1
 end
 
-function Sync.afterLocalDamage(victim, byParty, hp, armor)
+function Sync.afterLocalDamage(victim, byParty, hp, armor, shields, echo)
 	if not byParty or cfg().ShareEnemyDamage == false or not Sync.route.runId or not alive(victim) then return end
 	local room = roomOf(victim)
 	if not room then return end
@@ -2228,7 +2243,10 @@ function Sync.afterLocalDamage(victim, byParty, hp, armor)
 	if type(armor) == "number" and type(victim.HealthBuffer) == "number" and armor > victim.HealthBuffer then
 		lost = lost + (armor - victim.HealthBuffer)
 	end
-	if lost > 0 then queueDamage(room, victim, lost) end
+	-- a hit shield soaks one hit whole (one of the vows gives enemies some): no health goes,
+	-- so the others never heard of it, and theirs stayed blue
+	local broken = math.max(0, (tonumber(shields) or 0) - (tonumber(victim.HitShields) or 0))
+	if lost > 0 or broken > 0 then queueDamage(room, victim, lost, broken, echo) end
 end
 
 -- A boss that waits for someone still in dialogue, or still loading, can't be
@@ -2269,11 +2287,11 @@ local function damageWrap(base, victim, triggerArgs, ...)
 	end
 	if victim.Name=="CharybdisTentacle" and Sync.route.runId and Sync.room.ref and Sync.room.ref.Name=="O_MiniBoss01" and not victim.MPTentacleReady then return end
     local byParty = causedByParty(victim, triggerArgs)
-	local hp, armor = victim.Health, victim.HealthBuffer
+	local hp, armor, shields = victim.Health, victim.HealthBuffer, victim.HitShields
 	triggerArgs.MPOuter = true
 	local res = table.pack(base(victim, triggerArgs, ...))
 	triggerArgs.MPOuter = nil
-	guard("shareDamage", Sync.afterLocalDamage, victim, byParty, hp, armor)
+	guard("shareDamage", Sync.afterLocalDamage, victim, byParty, hp, armor, shields, MP_Effects.isEcho(triggerArgs))
 	guard("countDamage", MP_Stats.dealt, victim, byParty, hp, armor)
 	return table.unpack(res, 1, res.n)
 end
@@ -2334,6 +2352,16 @@ end
 -- encounter.GroupHealth, which the game only recalculates while drawing that
 -- bar. Health changed by a teammate's phase, hit or kill has to update it here,
 -- or this world waits forever on an invulnerable boss.
+-- The game draws a health bar only when its own damage tells it to. Health set by
+-- a friend's word (a stage or life that ended there, a kill, a correction) has to
+-- be drawn from here. Chronos had the right health on every screen, but his bar
+-- stood where the last hit had left it. (For one with a bar, CreateHealthBar
+-- alone does nothing.)
+function Sync.redrawHealth(unit)
+    if not unit or unit.IsDead or type(unit.Health)~="number" then return end
+    pcall(CreateHealthBar,unit)
+    if not unit.UseGroupHealthBar and unit.HasHealthBar and UpdateHealthBar then pcall(thread,UpdateHealthBar,unit,0,{Force=true}) end
+end
 function Sync.refreshGroup(unit)
     if not unit or not unit.UseGroupHealthBar or not CurrentRun or not CurrentRun.CurrentRoom then return end
     guard("refreshGroup",Sync.refreshTentacles,Sync.room,CurrentRun.CurrentRoom.Encounter)
@@ -2515,25 +2543,44 @@ local function remoteFloor(unit)
 end
 
 local function invulnerable(unit)
-	return (type(unit.InvulnerableFlags) == "table" and next(unit.InvulnerableFlags) ~= nil)
+	-- FogAI makes its owner untouchable for whoever stands outside the fog. That is
+	-- about this player only: a friend inside it does hurt him.
+	local f = unit.InvulnerableFlags
+	if type(f) == "table" and unit.DefaultAIData and unit.DefaultAIData.FogRadius and f.Generic and next(f) == "Generic" and next(f, "Generic") == nil then f = nil end
+	return (type(f) == "table" and next(f) ~= nil)
 		or (type(unit.PersistentInvulnerableFlags) == "table" and next(unit.PersistentInvulnerableFlags) ~= nil)
 end
 
-local function applyRemoteDamage(room, unit, msg)
+local function applyRemoteDamage(room, unit, msg, from)
 	-- (one still on its way in here is up already where it was hit)
 	if not alive(unit) or type(unit.Health) ~= "number" or invulnerable(unit) and (unit.IsBoss or unit.ActivationFinished) then return end
 	-- the same share of its health, in case vows or party size differ between worlds
 	local amount = tonumber(msg.a) or 0
 	local mh, theirs = tonumber(unit.MaxHealth), tonumber(msg.mh)
 	if mh and theirs and theirs > 0 then amount = amount * mh / theirs end
-	if amount <= 0 then return end
+	-- Shields first. Once a hit gets through to health at the friend's, theirs was
+	-- gone, so it is gone here too (unless they say it is still up: some curses
+	-- go past it).
+	local shields = tonumber(unit.HitShields) or 0
+	if shields > 0 then
+		local left = math.max(0, shields - math.max(0, math.floor(tonumber(msg.sh) or 0)))
+		if amount > 0 and not msg.hs then left = 0 end
+		if left ~= shields then
+			unit.HitShields = left
+			pcall(CreateHealthBar, unit)
+			pcall(thread, UpdateHealthBar, unit, 0, { Force = true })
+		end
+	end
+	if amount <= 0 then
+		if tonumber(msg.sh) then guard("struck", MP_Combat.struck, unit, true, msg.fx, msg.ix, msg.iy, msg.iz) end
+		return
+	end
 	room.stats.hitsIn = room.stats.hitsIn + 1
-	if (tonumber(unit.HitShields) or 0) > 0 then return end
 	Sync.applyingRemote = true
 	-- armor first, the way the game's own damage does it
 	local protected = false
 	if (tonumber(unit.HealthBuffer) or 0) > 0 and ProcessHealthBuffer then
-		local ok, p = pcall(ProcessHealthBuffer, unit, { DamageAmount = amount })
+		local ok, p = pcall(ProcessHealthBuffer, unit, { DamageAmount = amount, IgnoreHitShields = true })
 		protected = ok and p
 	end
 	local floor = remoteFloor(unit)
@@ -2547,6 +2594,8 @@ local function applyRemoteDamage(room, unit, msg)
 	Sync.applyingRemote = false
 	guard("struck", MP_Combat.struck, unit, protected, msg.fx, msg.ix, msg.iy, msg.iz)
 	Sync.refreshGroup(unit)
+	-- (what a curse dealt itself, msg.ps, sets off no other)
+	if from then guard("fedBy", MP_Effects.fedBy, unit, from, amount * math.max(0, 1 - (tonumber(msg.ps) or 0) / math.max(tonumber(msg.a) or 0, 0.001))) end
 end
 
 local function killWhenReady(unit, room, args)
@@ -2585,12 +2634,13 @@ local function fell(unit)
 	thread(Damage, unit, { AttackerTable = h, AttackerId = h.ObjectId, DamageAmount = 2, PureDamage = true, Silent = true, CoopFinal = true })
 	return true
 end
+-- This holds for a fallen player too. They can't hit him themselves, so Typhon
+-- fought on for them for 26 seconds, and Chronos never left his first phase.
 function Sync.finishSoon(room, unit)
 	local deadline, phase = now() + 30, unit.CurrentPhase
-	while Sync.room == room and alive(unit) and unit.CurrentPhase == phase and now() < deadline and cfg().ShareBossPhases
-        and (not MP_Party.down or (MP_Contract and MP_Contract.zag(room,unit))) do
+	while Sync.room == room and alive(unit) and unit.CurrentPhase == phase and now() < deadline and cfg().ShareBossPhases do
 		if remoteFloor(unit) == 1 then
-			if type(unit.Health) == "number" and unit.Health > 1 and not unit.InTransition and not invulnerable(unit) then unit.Health = 1 end
+			if type(unit.Health) == "number" and unit.Health > 1 and not unit.InTransition and not invulnerable(unit) then unit.Health = 1 Sync.redrawHealth(unit) end
 			if type(unit.Health) == "number" and unit.Health <= 0 then break end
 			fell(unit)
 		end
@@ -2624,12 +2674,15 @@ remoteKill = function(room, unit)
 		local floor = remoteFloor(unit)
 		if type(unit.Health) == "number" and unit.Health > floor then
 			unit.Health = floor
-			pcall(CreateHealthBar, unit)
+			Sync.redrawHealth(unit)
 			Sync.refreshGroup(unit)
 		end
 		if floor == 1 and unit.MPReg == room.key and not unit.MPFinishing then
 			unit.MPFinishing = true
 			thread(Sync.finishSoon, room, unit)
+		elseif floor > 1 and unit.MPReg == room.key and not unit.AIEndGroupHealthThreshold and not unit.MPCatching and cfg().ShareBossPhases then
+			unit.MPCatching = true
+			thread(Sync.catchUp, room, unit)
 		end
 		return
 	end
@@ -2847,7 +2900,7 @@ applyEnemyMsg = function(from, msg, replay)
 	end
 	if msg.e == "dmg" then
 		if unit then
-			applyRemoteDamage(room, unit, msg)
+			applyRemoteDamage(room, unit, msg, from)
 		elseif not replay then
 			ignore(room, why == "early" and "not spawned here yet" or ("no unpaired " .. tostring(msg.n) .. " alive here"), msg, from)
 		end
@@ -2941,13 +2994,13 @@ local function requiredLeft()
 	return n
 end
 
-local function rememberWon(rk, from, en)
+local function rememberWon(rk, from, en, sk)
 	if Sync.won[rk] then return false end
 	local t = now()
 	for k, w in pairs(Sync.won) do
 		if t - w.t > 1800 then Sync.won[k] = nil end
 	end
-	Sync.won[rk] = { t = t, from = from, en = en }
+	Sync.won[rk] = { t = t, from = from, en = en, sk = sk }
 	local keys = Sync.route.wonKeys
 	keys[#keys + 1] = rk
 	if #keys > 8 then table.remove(keys, 1) end
@@ -2968,9 +3021,10 @@ local function bossIn(spawns)
 	return false
 end
 
-local function forceable(enc, cur)
+-- early: enc comes before the fight that was won, in a room of several
+local function forceable(enc, cur, early)
 	-- a room of several fights is over with its last one
-	if cur and cur.MultipleEncountersData and not (type(enc) == "table" and enc.LastEncounter) then return false end
+	if not early and cur and cur.MultipleEncountersData and not (type(enc) == "table" and enc.LastEncounter) then return false end
 	if type(enc) ~= "table" or (cur and enc == cur.ChallengeEncounter) then return false end
 	-- A room of reward cages is quiet until a cage is opened. A friend who was
 	-- in first counted that as the room won, and the fight just starting around
@@ -2990,10 +3044,19 @@ local function forceable(enc, cur)
 end
 Sync.forceable = forceable
 
--- The win another player sent for this room's fight enc, if any.
+-- The win another player sent for this room's fight enc, if any. Second result:
+-- enc is an earlier fight of a room whose last one was won (someone who comes
+-- back into the room starts with its first fight).
 local function wonElsewhere(room, enc)
 	local w = room.key and Sync.won[room.key]
 	if not w or w.from == me() then return nil end
+	local fights = room.ref and room.ref.Encounters
+	if type(enc) == "table" and type(fights) == "table" and #fights > 1 and not enc.LastEncounter then
+		local last, mine = fights[#fights], false
+		-- by name too: a loaded save holds a copy of the fight it was in
+		for i = 1, #fights - 1 do mine = mine or fights[i] == enc or fights[i].Name == enc.Name end
+		if mine and last ~= enc and w.en == tostring(last.Name) then return w, true end
+	end
 	-- a win names its fight: another one in the same room (a challenge) isn't it
 	if w.en and type(enc) == "table" and w.en ~= tostring(enc.Name) then return nil end
 	return w
@@ -3022,6 +3085,31 @@ function Sync.checkRoomWon()
 	end
 end
 
+-- A keepsake (Dionysus' leaf) rolled this room's fight away here, for one player.
+-- The others are told at once, before theirs begins: told only when the empty
+-- room counted as won, they had enemies for seconds that then just vanished.
+function Sync.checkSkipped()
+	if not online() or not Sync.route.runId or not inRun() then return end
+	local room = Sync.room
+	local cur = CurrentRun.CurrentRoom
+	if not room.key or room.wonSent or not cur or room.ref ~= cur then return end
+	local enc = cur.Encounter
+	if type(enc) ~= "table" or enc.SpawnsSkipped ~= true or enc.MPRiftSkipped or (CurrentRun.Hero and CurrentRun.Hero.IsDead) then return end
+	local last = enc
+	if type(cur.Encounters) == "table" and #cur.Encounters > 1 then
+		for _, e in ipairs(cur.Encounters) do
+			if e.SpawnsSkipped ~= true then return end
+		end
+		last = cur.Encounters[#cur.Encounters]
+	end
+	if not forceable(enc, cur, true) or not forceable(last, cur, true) then return end
+	room.wonSent = true
+	if rememberWon(room.key, me(), tostring(last.Name), true) then
+		logLine("A keepsake skipped the fight in " .. tostring(cur.Name) .. " for everyone")
+		send({ e = "won", rk = room.key, en = tostring(last.Name), sk = true })
+	end
+end
+
 -- Takes out this room's last enemies the way the game's own sweep does
 -- (DestroyRequiredKills, RoomLogic.lua:5205). Returns how many went, and how
 -- many bosses were left low instead.
@@ -3039,7 +3127,7 @@ local function clearRequired(room)
 				local floor = remoteFloor(u)
 				if type(u.Health) == "number" and u.Health > floor then
 					u.Health = floor
-					pcall(CreateHealthBar, u)
+					Sync.redrawHealth(u)
 					Sync.refreshGroup(u)
 				end
 			else
@@ -3053,7 +3141,7 @@ local function clearRequired(room)
 	return killed, bosses
 end
 
-function Sync.forceWin(room, enc, from)
+function Sync.forceWin(room, enc, from, sk)
 	enc.CancelSpawns = true -- GetRemainingSpawns is 0 from now on (RoomLogic.lua:3143)
 	enc.ForceEnd = true     -- and no further waves (EncounterLogic.lua:701, :709)
 	if type(SetThreadWait) == "function" and enc.SpawnThreadName then
@@ -3069,7 +3157,7 @@ function Sync.forceWin(room, enc, from)
 	if bosses > 0 then
 		notify(playerName(from) .. " won this fight. One more hit finishes it")
 	else
-		notify(playerName(from) .. " cleared this room")
+		notify(playerName(from) .. (sk and "'s keepsake skipped this fight" or " cleared this room"))
 	end
 end
 
@@ -3077,7 +3165,7 @@ end
 -- drags the party into, left through a door that uses itself.
 local function riftRoom(room)
 	if type(room) ~= "table" then return false end
-	if room.ExitFunctionName == "AnomalyExitPresentation" then return true end
+	-- by its set only: Zagreus' room (C_Boss01) leaves with the same presentation
 	local set = type(RoomSetData) == "table" and RoomSetData.Anomaly or nil
 	return type(set) == "table" and room.Name ~= "BaseAnomaly" and set[room.Name] ~= nil
 end
@@ -3174,8 +3262,15 @@ function Sync.processWon()
 	local cur = CurrentRun.CurrentRoom
 	local enc = cur and cur.Encounter
 	if cur ~= room.ref or type(enc) ~= "table" then return end
-	local w = wonElsewhere(room, enc)
-	if not w or not forceable(enc, cur) then return end
+	local w, early = wonElsewhere(room, enc)
+	if not w or not forceable(enc, cur, early) then return end
+	if early then
+		-- its last fight is skipped when its turn comes (Sync.skipWonFight)
+		if enc.Completed or enc.MPForced or enc.InProgress ~= true or not w.sk and now() - w.t < Sync.WON_GRACE then return end
+		enc.MPForced = true
+		Sync.forceWin(room, enc, w.from, w.sk)
+		return
+	end
 	if enc.Completed then
 		room.forced = true
 		return
@@ -3188,9 +3283,9 @@ function Sync.processWon()
 		return
 	end
 	-- not started yet: HandleEnemySpawns skips it (Sync.skipWonFight)
-	if enc.InProgress ~= true or now() - w.t < Sync.WON_GRACE then return end
+	if enc.InProgress ~= true or not w.sk and now() - w.t < Sync.WON_GRACE then return end
 	room.forced = true
-	Sync.forceWin(room, enc, w.from)
+	Sync.forceWin(room, enc, w.from, w.sk)
 end
 
 -- Called before a room's spawns start: true when someone already won it.
@@ -3199,16 +3294,16 @@ function Sync.skipWonFight(encounter)
 	local cur = CurrentRun.CurrentRoom
 	if type(encounter) ~= "table" or not cur or encounter ~= cur.Encounter or encounter.SpawnsSkipped then return false end
 	local room = ensureRoom()
-	local w = wonElsewhere(room, encounter)
-	if not w or not forceable(encounter, cur) then return false end
+	local w, early = wonElsewhere(room, encounter)
+	if not w or not forceable(encounter, cur, early) then return false end
 	encounter.SpawnsSkipped = true
 	encounter.MultiEncounterSpawnSkip = true -- no "encounter skipped" presentation (EncounterLogic.lua:465)
-	room.forced, room.wonSent = true, true
+	room.forced, room.wonSent = room.forced or not early, true
 	-- enemies placed before the fight starts (PreSpawnEnemies) go too
 	local killed = clearRequired(room)
 	logLine(playerName(w.from) .. " already won " .. tostring(cur.Name) .. ", so its fight is skipped here"
 		.. (killed > 0 and (" (" .. killed .. " waiting enem" .. (killed == 1 and "y" or "ies") .. " went)") or ""))
-	notify(playerName(w.from) .. " already cleared this room")
+	notify(playerName(w.from) .. (w.sk and "'s keepsake skipped this fight" or " already cleared this room"))
 	return true
 end
 
@@ -3598,7 +3693,7 @@ function Sync.doorBlockReason(peek)
 		end
 		for _, name in ipairs(Sync.joiningNames(d)) do dropped[#dropped + 1] = name .. " (joining)" end
 		if #waiting == 0 and #dropped == 0 then blockedTries.since = nil return nil end
-		local what = choosing == #waiting and " to choose their reward" or " to clear the room"
+		local what = choosing == #waiting and " to choose their reward" or " to finish the room"
 		if peek then
 			if #dropped > 0 then return "Waiting for " .. table.concat(dropped, ", ") .. " to get here" end
 			return "Waiting for " .. table.concat(waiting, ", ") .. what
@@ -3675,6 +3770,10 @@ function Sync.escapeBlockReason()
 	local h = Sync.remote[1]
 	if not h then return nil end -- can't see the host yet: start alone
 	local hr = Sync.hostRoute
+	if MP_Journey and hr.start and hostOnRun(hr.runId) then
+		local reason = MP_Journey.block(hr.start)
+		if reason then return reason end
+	end
 	if MP_Vows and hr.start and hostOnRun(hr.runId) then
 		local reason = MP_Vows.block(hr.start)
 		if reason then return reason end
@@ -3737,7 +3836,9 @@ end
 -- the destination in LeaveRoom can consume the return door on a side trip.
 function Sync.ephyraExit(door)
     local here = CurrentRun and CurrentRun.CurrentRoom
-    if not here or not here.Name or not here.Name:match("^N_") or not following() then return door end
+    if not here or not here.Name or not following() then return door end
+    -- (the temple in Zagreus' Journey's Styx works the same way)
+    if not here.Name:match("^N_") and not (MP_Journey and MP_Journey.running() and here.Name:match("^D_")) then return door end
     local d = depth()
     local spec = exitFor(d)
     local twin = spec and doorFor(spec,d)
@@ -4002,6 +4103,7 @@ local function startHostRoute(room)
 	-- Vow of Rivals decides which version of each boss everyone fights
 	local vows = GameState and GameState.ShrineUpgrades
 	if MP_Vows then MP_Vows.send(spec) end
+	if MP_Journey then guard("journeySpec", MP_Journey.spec, spec) end
 	spec.bd = type(vows) == "table" and tonumber(vows.BossDifficultyShrineUpgrade) or 0
 	spec.e = "start"
 	spec.tb = MP_Trials and MP_Trials.current() or nil
@@ -4033,6 +4135,7 @@ function Sync.chooseStartingRoom(base, ...)
 	local b = Sync.freshBring()
 	local alike = not MP_Trials or MP_Trials.same(hr.start)
 	if b and alike and ((b.d or 1) > 1 or (hr.start and hr.start.mid)) then
+		if MP_Journey then guard("journeyFollow", MP_Journey.follow, (...)) end
 		local room = guard("bringRoom", Sync.bringRoom, b)
 		if room then
 			Sync.enterRun(b)
@@ -4044,6 +4147,7 @@ function Sync.chooseStartingRoom(base, ...)
 	end
 	if followHostStart() and alike and not hr.start.mid then
 		newRoute(hr.runId)
+		if MP_Journey then guard("journeyFollow", MP_Journey.follow, (...)) end
 		local room = hr.start.room and guard("buildStartRoom", buildRoom, hr.start, 1)
 		if room then
 			notify("Following " .. playerName(1) .. "'s route")
@@ -4080,6 +4184,7 @@ function Sync.afterStartNewRun()
 	local hr = Sync.hostRoute
 	if followHostStart() and room and room.Name == hr.start.room then
 		newRoute(hr.runId)
+		if MP_Journey then guard("journeyFollow", MP_Journey.follow, CurrentRun) end
 		if hr.start.en then
 			local enc = guard("hostEncounter", Sync.hostEncounter, hr.start, room, 1)
 			if enc then room.Encounter = enc end
@@ -4111,7 +4216,8 @@ function Sync.onHeroDeath()
 	-- the death that ends the run is a fall too; earlier ones were counted as they happened
 	if CurrentRun and not CurrentRun.MPDown and not CurrentRun.BountyCleared and not MP_Party.finishing then MP_Stats.add("falls", 1) end
 	guard("lastTally", MP_Stats.finish)
-	send({ e = "dead" })
+	-- the game also takes winners home this way
+	send({ e = "dead", won = CurrentRun and (CurrentRun.BountyCleared or CurrentRun.Cleared) and true or nil })
 end
 
 -- ---------------------------------------------------------------- ghosts
@@ -4134,7 +4240,7 @@ end
 
 -- Only the name: the party panel shows Life and Magick.
 local function ghostLabel(slot, r)
-	local label = playerName(slot)
+	local label = MP_Party.shortName(playerName(slot))
 	if inRun() and r.ir and not (Sync.route.runId and r.fr == runTag()) then label = label .. "  (own run)" end
 	if r.p then label = label .. "  (paused)" end
     return label
@@ -4142,7 +4248,7 @@ end
 
 local function placeGhost(g, x, y)
 	Teleport({ Id = g.id, OffsetX = x, OffsetY = y })
-	if g.labelId then Teleport({ Id = g.labelId, OffsetX = x, OffsetY = y }) end
+	if g.labelId then Teleport({ Id = g.labelId, OffsetX = x, OffsetY = y - (g.lift or 0) }) end
 	g.px, g.py = x, y
 end
 
@@ -4214,6 +4320,32 @@ function Sync.glideGhosts()
 			if g.x ~= g.px or g.y ~= g.py then placeGhost(g, g.x, g.y) end
 		end
 	end
+end
+
+-- Keep nameplates apart when allies stand together. Only move the label;
+-- sorting by slot keeps it stable while the characters cross.
+function Sync.stackNames()
+    local placed = {}
+    for slot=1,4 do
+        local g=Sync.ghosts[slot]
+        if g and g.labelId and g.x and g.y then
+            local rise=0
+            for attempt=1,#placed do
+                local previous=rise
+                for _,p in ipairs(placed) do
+                    if math.abs(g.x-p.x)<160 and math.abs(g.y-rise-p.y)<38 then
+                        rise=math.max(rise,g.y-p.y+44)
+                    end
+                end
+                if rise==previous then break end
+            end
+            placed[#placed+1]={x=g.x,y=g.y-rise}
+            if math.abs((g.lift or 0)-rise)>3 or (rise==0 and g.lift and g.lift~=0) then
+                g.lift=rise
+                Teleport({Id=g.labelId,OffsetX=g.x,OffsetY=g.y-rise})
+            end
+        end
+    end
 end
 
 local function updateGhosts(dt)
@@ -4306,7 +4438,9 @@ local function sendLocalState()
 	guard("companion", MP_Pet.state, state)
 	guard("raised", MP_Raised.state, state)
 	if MP_Contract then guard("contractState", MP_Contract.state, state, t) end
+	if MP_Journey then guard("journeyState", MP_Journey.state, state) end
 	guard("shopState", MP_Gifts.state, state)
+	if MP_Vows then guard("clockState", MP_Vows.clockState, state) end
 	Sync.lastState, Sync.lastStateAt = state, t
 	Net.sendState(state)
 end
@@ -4412,6 +4546,8 @@ local function handleEvent(from, msg)
         MP_Patterns.receivePick(from,msg)
     elseif e == "burstPlan" then
         MP_Patterns.plan(from,msg)
+    elseif e == "back" then
+		MP_Patterns.receiveBack(from, msg)
     elseif e == "reach" then
 		MP_Patterns.receiveReach(from, msg)
 	elseif e == "stageAim" then
@@ -4498,21 +4634,22 @@ local function handleEvent(from, msg)
 		Sync.cleared[from] = Sync.cleared[from] or {}
 		Sync.cleared[from][tostring(msg.run) .. ":" .. tostring(msg.d)] = true
 	elseif e == "won" then
-		if type(msg.rk) == "string" and rememberWon(msg.rk, from, type(msg.en) == "string" and msg.en or nil) and msg.rk == Sync.room.key then
+		if type(msg.rk) == "string" and rememberWon(msg.rk, from, type(msg.en) == "string" and msg.en or nil, msg.sk == true or nil) and msg.rk == Sync.room.key then
 			logLine(playerName(from) .. " won " .. tostring(Sync.room.ref and Sync.room.ref.Name))
 		end
 	elseif e == "resume" then
 		Sync.onResume(from, msg)
 	elseif e == "resumeGo" then
 		Sync.onResumeGo(from, msg)
-	elseif e == "down" or e == "revive" or e == "risen" then
+	elseif e == "down" or e == "revive" or e == "reviveReply" or e == "risen" then
 		MP_Party.receive(from, msg)
 	elseif e == "dead" then
 		Sync.mates[from] = nil
 		local r = Sync.remote[from]
 		if r then r.dead = true end
 		if from == 1 and not Net.isHost() then Sync.hostRoute.ended = Sync.hostRoute.runId end
-		notify(playerName(from) .. " has fallen")
+		if msg.won then logLine(playerName(from) .. " went home after the win")
+		else notify(playerName(from) .. " has fallen") end
 	end
 end
 
@@ -4537,6 +4674,7 @@ function Sync.processInbox()
 			r.zag = m.zag==true
 			r.er = m.er==true
 			r.sn, r.op = m.sn, m.op==true
+			r.bt, r.tp = tonumber(m.bt), m.tp==true -- the countdown, and whether it stands still there
 			r.sh, r.gd, r.tk = m.sh==true, tonumber(m.gd), tonumber(m.tk) -- in a shop, with this much gold and these tokens
             r.talk,r.fightReady=m.talk==true,m.fightReady==true
             r.t = now()
@@ -4639,7 +4777,7 @@ function Sync.recoverEnemy(m)
         remoteKill(Sync.room,u)
     elseif u.ActivationFinished and m.mh and m.mh > 0 and m.hp and m.hp > 0 and u.Health then
         u.Health = math.min(u.Health, math.max(1, m.hp * u.MaxHealth / m.mh))
-        pcall(CreateHealthBar,u)
+        Sync.redrawHealth(u)
     end
 end
 
@@ -4885,6 +5023,48 @@ function Sync.onResumeGo(from, msg)
 	holdEnd(h)
 end
 
+-- What the hold waits for, on the screen. The game's own black covers every
+-- layer, signs too, so whoever loaded a shared run saw nothing at all: here a
+-- black picture of the mod's own stands in for it, with the lines before it.
+function Sync.holdSign(h)
+	-- Sync.gen moves on while the room still waits, so it can't tell these apart
+	local s = Sync.holdShown
+	if not h then
+		if s then
+			FadeOut({ Color = Color.Black, Duration = 0 })
+			for _, id in ipairs(s.ids) do pcall(Destroy, { Id = id }) end
+			pcall(Destroy, { Id = s.black })
+			Sync.holdShown = nil
+		end
+		return
+	end
+	if not CreateScreenObstacle or not ScreenWidth or not ScreenHeight then return end
+	local lines = Sync.holdLines() or {}
+	local text = table.concat(lines, "|")
+	if s and s.text == text then return end
+	local first = not s
+	if first then
+		s = { ids = {} }
+		Sync.holdShown = s
+		s.black = CreateScreenObstacle({ Name = "rectangle01", Group = "Combat_Menu_TraitTray_Overlay", X = ScreenWidth / 2, Y = ScreenHeight / 2 })
+		SetScaleX({ Id = s.black, Fraction = ScreenWidth / 480 * 1.1 })
+		SetScaleY({ Id = s.black, Fraction = ScreenHeight / 270 * 1.1 })
+		SetColor({ Id = s.black, Color = { 0, 0, 0, 1 } })
+	end
+	s.text = text
+	for i = #lines + 1, #s.ids do ModifyTextBox({ Id = s.ids[i], Text = " " }) end
+	for i, line in ipairs(lines) do
+		local id = s.ids[i]
+		if id then ModifyTextBox({ Id = id, Text = line }) else
+		id = CreateScreenObstacle({ Name = "BlankObstacle", Group = "Combat_Menu_TraitTray_Overlay_Text", X = ScreenWidth / 2, Y = ScreenHeight * 0.42 + (i - 1) * 64 })
+		s.ids[i] = id
+		CreateTextBox({ Id = id, Text = line, Font = "P22UndergroundSCMedium", FontSize = i == 1 and 26 or 20, Justification = "Center", Width = ScreenWidth * 0.7,
+			Color = i == 1 and { 1, 0.84, 0.52, 1 } or { 1, 1, 1, 1 }, ShadowColor = { 0, 0, 0, 1 }, ShadowOffset = { 0, 2 }, OutlineThickness = 0 })
+		end
+	end
+	if first then FadeIn({ Duration = 0 }) end
+end
+
 local function holdRoom(room)
 	local h = guard("holdBegin", Sync.holdBegin, room)
 	if not h then return end
@@ -4894,7 +5074,11 @@ local function holdRoom(room)
 		AddTimerBlock(CurrentRun, "OnlineCoopHold")
 	end)
 	-- wait() stays outside pcall
-	while guard("holdStep", Sync.holdStep, h) do wait(0.1, "OnlineCoopHold") end
+	while guard("holdStep", Sync.holdStep, h) do
+		guard("holdSign", Sync.holdSign, h)
+		wait(0.1, "OnlineCoopHold")
+	end
+	guard("holdSign", Sync.holdSign)
 	guard("holdScreen", function()
 		RemoveInputBlock({ Name = "OnlineCoopHold" })
 		RemoveTimerBlock(CurrentRun, "OnlineCoopHold")
@@ -5452,8 +5636,10 @@ Sync.JOIN_WAIT = 12 -- how long the host's doors wait for a friend on their way 
 function Sync.roomSettled(room)
 	if type(room) ~= "table" or room.Leaving or requiredLeft() > 0 then return false end
 	-- rooms whose fights can't be skipped by someone who comes in later
-	if room.MultipleEncountersData or room.CageRewards then return false end
+	if room.CageRewards then return false end
 	local enc = room.Encounter
+	-- a room of several fights: settled with its last one (Sync.bringRoom builds only that)
+	if room.MultipleEncountersData and not (room.ExitsUnlocked and type(enc) == "table" and enc.LastEncounter) then return false end
 	if type(enc) ~= "table" then return true end
 	local data = EncounterData and EncounterData[enc.Name]
 	local kind = enc.EncounterType or (type(data) == "table" and data.EncounterType) or nil
@@ -5495,6 +5681,7 @@ function Sync.adoptRun()
 	local spec = roomSpec(room) or {}
 	local vows = GameState and GameState.ShrineUpgrades
 	if MP_Vows then MP_Vows.send(spec) end
+	if MP_Journey then guard("journeySpec", MP_Journey.spec, spec) end
 	spec.bd = type(vows) == "table" and tonumber(vows.BossDifficultyShrineUpgrade) or 0
 	spec.e, spec.run, spec.d, spec.mid = "start", runId, d, true
 	spec.tb = MP_Trials and MP_Trials.current() or nil
@@ -5580,6 +5767,12 @@ function Sync.bringRoom(b)
 	spec.enc, spec.en = b.en or b.enc, nil
 	local room = buildRoom(spec, b.d)
 	if room and type(b.fp) == "boolean" then room.Flipped = b.fp end
+	-- a room of several fights: only the last one, the one that was won. Without
+	-- the list its exits would stay shut (CheckRoomExitsReady, RoomLogic.lua:3124)
+	if room and room.MultipleEncountersData and type(room.Encounter) == "table" then
+		room.Encounter.LastEncounter = true
+		room.Encounters = { room.Encounter }
+	end
 	return room
 end
 
@@ -5833,6 +6026,7 @@ function Sync.tick()
 		guard("mates", Sync.noteMates)
         if Sync.interstitialRoom and ActiveScreens and ActiveScreens.RunClear then guard("clearInput",Sync.releaseOldInterstitial) end
 		guard("ghosts", updateGhosts, dt)
+        guard("nameplates", Sync.stackNames)
 		guard("spareStuns", MP_Party.spareStuns)
 		guard("frames", MP_Party.watchFrames, t)
 		if not Sync.hold then guard("avatar", MP_Avatar.tick) end
@@ -5854,11 +6048,13 @@ function Sync.tick()
 	guard("party HUD", MP_Party.hudTick)
 	guard("input device", MP_Party.deviceTick)
 	guard("together", MP_Together.tick)
+	if MP_Journey then guard("journeyTick", MP_Journey.tick) end
 	guard("buildsTick", MP_Builds.tick)
 	guard("giftsTick", MP_Gifts.tick)
 	guard("trapsTick", MP_Effects.tick)
 	guard("statsTick", MP_Stats.tick)
 	if MP_Trials then guard("trialsTick", MP_Trials.tick, t) end
+	if MP_Vows then guard("clock", MP_Vows.clock, t) end
 	guard("signalTick", MP_Signal.tick)
     if MP_Party.down then
         guard("spectatorWheel", Sync.spectatorWheel)
@@ -5874,6 +6070,7 @@ function Sync.tick()
 		guard("clockPace", MP_Patterns.pace)
 		guard("bossHurry", MP_Patterns.hurry)
 		guard("beat", MP_Patterns.beat)
+		guard("roomSkipped", Sync.checkSkipped)
 		guard("roomWon", Sync.checkRoomWon)
 		guard("wonElsewhere", Sync.processWon)
 		guard("bringFriends", Sync.bringFriends)
@@ -6307,6 +6504,7 @@ function Sync.applyPhase(msg)
     boss.SharedThreshold = thresholdKey(boss,msg.th)
     boss.Health = math.min(boss.Health, math.max(1, math.floor(boss.MaxHealth * boss.AIEndHealthThreshold)))
     Sync.refreshGroup(boss)
+    Sync.redrawHealth(boss)
     AIHealthThresholdReached(boss)
     -- That ends one wait. Struck while taking aim, a friend's Eris went on to the
     -- next one and changed stage two seconds after the host's.
@@ -6319,6 +6517,29 @@ function Sync.applyPhase(msg)
             if notifyExistingWaiters and boss.AINotifyName then notifyExistingWaiters(boss.AINotifyName) end
         end
     end)
+end
+
+-- A boss left behind in a stage the friends are through with ends it now.
+function Sync.nextStage(u)
+    if not alive(u) or not u.ActivationFinished or u.InTransition or u.ReachedAIStageEnd or u.AIEndGroupHealthThreshold
+        or (tonumber(u.AIEndHealthThreshold) or 0)<=0 or not cfg().ShareBossPhases then return end
+    u.SharedThreshold=nil
+    Sync.applyPhase({rk=Sync.room.key,n=u.Name,th=u.AIEndHealthThreshold,ai=u.AIStageActive,stage=u.CurrentPhase})
+end
+-- The friends have beaten him already: he goes through the stages left here, too.
+function Sync.catchUp(room,u)
+    local deadline=now()+90
+    logLine(("%s is beaten already: catching up from stage %s"):format(tostring(u.Name),tostring(u.AIStageActive)))
+    while Sync.room==room and alive(u) and now()<deadline do
+        if remoteFloor(u)==1 then
+            u.MPCatching=nil
+            if not u.MPFinishing then u.MPFinishing=true Sync.finishSoon(room,u) end
+            return
+        end
+        Sync.nextStage(u)
+        wait(0.5)
+    end
+    u.MPCatching=nil
 end
 
 function Sync.multiple(base,room,...)
@@ -6425,7 +6646,7 @@ function Sync.checkEvent(from,m)
             local floor=math.max(1,math.ceil((u.AIEndHealthThreshold or 0)*u.MaxHealth)+1)
             u.Health=math.min(u.Health,math.max(floor,math.ceil(u.MaxHealth*m.hp/m.mh)))
             Sync.refreshGroup(u)
-            pcall(CreateHealthBar,u)
+            Sync.redrawHealth(u)
         end
         return
     end
@@ -6471,7 +6692,9 @@ function Sync.compareHealth(from,m)
     u.MPGap=u.MPGap or {}
     local th=not u.AIEndGroupHealthThreshold and u.AIEndHealthThreshold or 0
     -- theirs is through with this stage
-    local ended=th>0 and m.hp/m.mh<=th+0.0001 and u.Health/u.MaxHealth>th
+    -- (a friend's hits stop one point above the border: with Eris' 40000 health
+    -- a rounder look took that for the end, and she went on here, not at the host's)
+    local ended=th>0 and m.hp<=m.mh*th+0.01 and u.Health>u.MaxHealth*th
     if not ended and u.Health/u.MaxHealth-m.hp/m.mh<=Sync.HEALTH_GAP then u.MPGap[from]=nil return end
     u.MPGap[from]=(u.MPGap[from] or 0)+1
     if u.MPGap[from]<2 then return end
@@ -6487,7 +6710,7 @@ function Sync.compareHealth(from,m)
     logLine(("%s had %d health here, %d at %s's: corrected"):format(tostring(u.Name),u.Health,to,playerName(from)))
     u.Health=to
     Sync.refreshGroup(u)
-    pcall(CreateHealthBar,u)
+    Sync.redrawHealth(u)
 end
 
 function Sync.publish(u,c,to)
@@ -6696,7 +6919,7 @@ function Sync.checkTick(t)
 end
 
 function Sync.waitText(t)
-    if Sync.hold then return "Saved party run - See the mod menu" end
+    if Sync.hold then return not Sync.holdShown and "Saved party run - See the mod menu" or nil end
     local link=Sync.connectionNotice
     if link and t-link.at<6 and not Net.isActive() and not Sync.talking() then
         if Net.isReconnecting() then return "Reconnecting to the party" end
@@ -6876,6 +7099,18 @@ function Sync.installHooks()
         guard("playerAction", MP_Guard.action, args)
         return base(args, ...)
     end)
+	-- The Trials' entrance reads a global the game never sets when the room has no
+	-- lines of its own (RoomPresentation.lua:247): a script error for whoever comes
+	-- into a Trial after its first room.
+	hook("RoomEntranceBountyStart", function(base, run, room, ...)
+		local own = type(room) == "table" and RoomData[room.Name] or room
+		if game.encounterData ~= nil or type(own) == "table" and own.EnterVoiceLines then return base(run, room, ...) end
+		local enc = type(room) == "table" and room.Encounter
+		game.encounterData = type(enc) == "table" and EncounterData[enc.Name] or {}
+		local result = table.pack(base(run, room, ...))
+		game.encounterData = nil
+		return table.unpack(result, 1, result.n)
+	end)
 	hook("StartRoom", function(base, run, room, ...)
 		holdRoom(room)
 		guard("onStartRoom", Sync.onStartRoom, room)

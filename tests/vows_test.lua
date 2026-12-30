@@ -52,3 +52,37 @@ V.enter({vows=string.rep("0",17)})
 assert(GetNumShrineUpgrades("EnemyDamageShrineUpgrade")==0 and not CurrentRun.ActiveBiomeTimer)
 CurrentHubRoom={Name="Hub_Main"} SetupHeroObject(CurrentHubRoom)
 assert(GetNumShrineUpgrades("EnemyDamageShrineUpgrade")==1)
+-- home again: the points spent are the own ones, whatever the run wrote down
+unlocked=true CurrentHubRoom=nil CurrentRun={ShrineUpgradesDisabled={}}
+local own=GetTotalSpentShrinePoints()
+V.begin(spec) CurrentRun={} RunStateInit()
+GameState.SpentShrinePointsCache=GetTotalSpentShrinePoints() -- as the game does in every room
+assert(GameState.SpentShrinePointsCache>own,"the run doesn't count the host's Fear")
+CurrentHubRoom={Name="Hub_Main"} SetupHeroObject(CurrentHubRoom)
+assert(GameState.SpentShrinePointsCache==own,"the host's Fear stayed in a friend's save")
+
+-- one countdown for the party
+do
+    config=config or {} CurrentHubRoom=nil MapState={BlockTimerFlags={}} MP_Party={}
+    function AddTimerBlock(r,f) r.BlockTimerFlags[f]=true end function RemoveTimerBlock(r,f) r.BlockTimerFlags[f]=nil end
+    local host=false
+    MP_Net={players={{},{},{}},isActive=function() return true end,isHost=function() return host end}
+    MP_Sync={notify=function() end,route={runId=1},mapName="P1",remote={},own={runTag=function() return "r" end}}
+    local V=assert(load(files["game/vows.lua"]))()
+    CurrentRun={ActiveBiomeTimer=true,BiomeTime=300,BlockTimerFlags={}}
+    local function r(bt,tp,x) local s={t=100,ir=true,fr="r",m="P1",bt=bt,tp=tp} for k,v in pairs(x or {}) do s[k]=v end return s end
+    MP_Sync.remote={[1]=r(280)} V.clock(100) assert(CurrentRun.BiomeTime==280)
+    MP_Sync.remote={[1]=r(280.2)} V.clock(100) assert(CurrentRun.BiomeTime==280,"no jitter")
+    MP_Sync.remote={[1]=r(500,nil,{m="P2"})} V.clock(100) assert(CurrentRun.BiomeTime==280,"another room")
+    MP_Sync.remote={[1]=r(500,nil,{fr="other"})} V.clock(100) assert(CurrentRun.BiomeTime==280,"another run")
+    -- somebody chooses: it stands still for all, and nobody passes the pause back and forth
+    MP_Sync.remote={[1]=r(280),[3]=r(280,true)} V.clock(100) assert(CurrentRun.BlockTimerFlags.OnlineCoopClock)
+    local st={} V.clockState(st) assert(st.bt==280 and st.tp==nil)
+    CurrentRun.BlockTimerFlags.Screen=true st={} V.clockState(st) assert(st.tp) CurrentRun.BlockTimerFlags.Screen=nil
+    MP_Sync.remote[3]=r(280,true,{dn=true}) V.clock(100) assert(not CurrentRun.BlockTimerFlags.OnlineCoopClock,"a fallen player holds nobody up")
+    MP_Sync.remote[3]=r(280,true) V.clock(100) V.clock(104) assert(not CurrentRun.BlockTimerFlags.OnlineCoopClock,"an old word doesn't count")
+    -- the host keeps his own
+    host=true MP_Sync.remote={[2]=r(100)} V.clock(100) assert(CurrentRun.BiomeTime==280)
+    -- without the vow there is no clock
+    CurrentRun.ActiveBiomeTimer=false st={} V.clockState(st) assert(st.bt==nil) MP_Sync.remote={[2]=r(1,true)} V.clock(100) assert(not CurrentRun.BlockTimerFlags.OnlineCoopClock)
+end

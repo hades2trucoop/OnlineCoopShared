@@ -261,6 +261,18 @@ for _,drop in ipairs({0,0.2}) do for _,count in ipairs({2,3,4}) do
         g.GameState.Resources.Money,h.GameState.Resources.Money=150,250 k.chosen=nil end
     g.CurrentRun.MPTokens=1 run(0.2) press(g,"Use") run(8)
     assert(g.MP_Party.tokens()==0 and h.MP_Party.tokens()==1)
+    if #peers>=3 then
+        local third=peers[3]
+        h.CurrentRun.MPTokens=0
+        g.CurrentRun.MPTokens=1
+        third.CurrentRun.MPTokens=1
+        run(1)
+        assert(g.MP_Gifts.give(1,"token") and third.MP_Gifts.give(1,"token"))
+        run(4)
+        assert(h.MP_Party.tokens()==1 and g.MP_Party.tokens()+third.MP_Party.tokens()==1,"two gifts for one slot")
+        assert(#g.CurrentRun.MPGifts==0 and #third.CurrentRun.MPGifts==0)
+        g.CurrentRun.MPTokens=0 third.CurrentRun.MPTokens=0
+    end
     press(g,"Attack3") assert(not g.MP_Gifts.isOpen() and not find(g,'{A3}  Close'))
     -- everything bought: it stays a shop, for you and for the friends
     for _,p in ipairs(peers) do p.CurrentRun.CurrentRoom.Store.SpawnedStoreItems={} end

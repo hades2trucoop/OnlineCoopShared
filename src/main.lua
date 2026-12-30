@@ -25,6 +25,19 @@ chalk = mods['SGG_Modding-Chalk']
 ---@module 'SGG_Modding-ReLoad'
 reload = mods['SGG_Modding-ReLoad']
 
+-- The game draws the countdown of the Vow of Time, and the run's clock, right
+-- where the party panel is. Both go up into the free corner above it. The layout
+-- is read once, as the game starts; the file itself stays as it is.
+pcall(function()
+	local sjson = mods['SGG_Modding-SJSON']
+	sjson.hook(rom.path.combine(rom.paths.Content(), 'Game/GUI/InGameUI.sjson'), function(data)
+		local ui = type(data) == "table" and data.InGameUI
+		if type(ui) ~= "table" then return end
+		if type(ui.ElapsedBiomeTimeText) == "table" then ui.ElapsedBiomeTimeText.Y = 26 end
+		if type(ui.ElapsedRunTimeText) == "table" then ui.ElapsedRunTimeText.X, ui.ElapsedRunTimeText.Y = 1640, 26 end
+	end)
+end)
+
 ---@module 'config'
 local stored = chalk.auto 'config.lua'
 public.config = stored

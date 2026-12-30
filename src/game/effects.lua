@@ -11,7 +11,10 @@ local net = MP_Net
 local clock = (rom.socket or require("socket")).gettime
 local function S() return MP_Sync end
 local function L() return MP_Sync.own end
-local GROUPS = { Weak = true, Blind = true, Root = true }
+local GROUPS = { Weak = true, Blind = true, Root = true, Chill = true }
+-- Curses that only make an enemy take more damage, and the hex that turns it
+-- into a sheep. None of them hurts by itself.
+local PLAIN = { PolymorphTag = true, PolymorphDamageTaken = true, DelayedKnockbackEffect = true, MoonBeamVulnerability = true }
 
 -- The short stagger of a hit. Without it an enemy reeled only on the screen of
 -- the player who hit it and went on with its attack in everyone else's game.
@@ -23,6 +26,7 @@ end
 
 function E.canShare(name)
 	local d = type(name) == "string" and EffectData[name]
+	if d and PLAIN[name] then return type(d.EffectData or d.DataProperties) == "table" end
 	return d and GROUPS[d.EffectGroup or d.DisplaySuffix] and type(d.EffectData) == "table" and not d.EffectData.Amount
 		and (d.EffectData.Type == nil or d.EffectData.Type == "DAMAGE_OUTPUT") and true or false
 end
@@ -63,25 +67,125 @@ function E.receive(_, m)
 		data.DisableAttack = m.fx ~= "OnSprintHitStun"
 		data.Duration = m.du and m.du > 0 and math.min(m.du, 1.5) or 0.3
 	else
-		for k, v in pairs(EffectData[m.fx].EffectData) do data[k] = v end
+		if m.fx == "PolymorphTag" then
+			if u.IsBoss or u.ImmuneToPolymorph or u.IsPolymorphed or u.SkipModifiers then return end
+			-- (that friend's hex: this player's own goes on charging)
+			local map = SessionMapState
+			if type(map) == "table" and type(map.PolymorphIgnores) == "table" then map.PolymorphIgnores[u.ObjectId] = true end
+		end
+		for k, v in pairs(EffectData[m.fx].EffectData or EffectData[m.fx].DataProperties) do data[k] = v end
 		if m.du and m.du > 0 and m.du <= 30 then data.Duration = m.du end
 	end
-	if m.mo and data.Modifier and m.mo > 0 then data.Modifier = m.mo end
+	if m.mo and data.Modifier and m.mo > 0 and m.mo < 10 then data.Modifier = m.mo end
 	u.MPFxIn = u.MPFxIn or {}
 	u.MPFxIn[m.fx] = clock()
 	ApplyEffect({ DestinationId = u.ObjectId, Id = CurrentRun.Hero.ObjectId, EffectName = m.fx, DataProperties = data })
 end
 
--- Scorch, Blitz and Hitch: their damage comes from the player who caused them,
--- but everyone sees that the enemy has them.
-local GLOWS = { { "B", "BurnEffect" }, { "Z", "DamageEchoEffect" }, { "H", "DamageShareEffect" } }
+-- Share curse categories only during the native damage calculation. Never
+-- install another hero's damaging effect, its timers or its on-hit callbacks.
+local GLOWS = { { "B", "BurnEffect" }, { "Z", "DamageEchoEffect" },
+    { "H", "DamageShareEffect" }, { "F", "AmplifyKnockbackEffect" },
+    { "R", "AresStatus" }, { "M", "ArtemisBoonHuntersMark" }, { "K", "RavenFamiliarMark" }, { "S", "HadesSweepEffect" },
+    -- standing in somebody's cast; its hands are drawn with the cast
+    { "C", "ImpactSlow", quiet = true, keep = 0.25 } }
+local CODES = {}
+for _, g in ipairs(GLOWS) do CODES[g[1]] = true end
 local function glowCode(u)
-	local code = ""
-	local on = type(u.ActiveEffects) == "table" and u.ActiveEffects or {}
-	for _, g in ipairs(GLOWS) do
-		if on[g[2]] and on[g[2]] ~= 0 then code = code .. g[1] end
-	end
-	return code
+    local code = ""
+    local on = type(u.ActiveEffects) == "table" and u.ActiveEffects or {}
+    for _, g in ipairs(GLOWS) do
+        local there = on[g[2]] and on[g[2]] ~= 0
+        if g.keep then
+            -- (put on again five times a second)
+            u.MPKeep = u.MPKeep or {}
+            if clock() - (u.MPHeld or 0) < 0.5 then there = false end -- a friend's cast, not this player's
+            if there then u.MPKeep[g[1]] = clock() elseif clock() - (u.MPKeep[g[1]] or 0) < g.keep then there = true end
+        end
+        if there then code = code .. g[1] end
+    end
+    return code
+end
+local function active(x, t, u)
+    return t - x.t < 3 and x.phase == u.CurrentPhase
+end
+function E.partyCurses(u, t)
+    if config.ShareEffects == false or not u or not u.MPGlowIn or not net.isActive()
+        or not S().route.runId or u.MPReg ~= S().room.key or u.IsDead then return end
+    local union
+    for _, x in pairs(u.MPGlowIn) do
+        if active(x, t, u) then
+            for _, g in ipairs(GLOWS) do
+                local d = EffectData[g[2]]
+                if d and d.EffectData and d.EffectData.IsVulnerabilityEffect and x.code:find(g[1], 1, true) then
+                    local category = d.SharedVulnerabilityCategory or d.DisplaySuffix or g[2]
+                    if not union then
+                        union = {}
+                        for k,v in pairs(u.VulnerabilityEffects or {}) do union[k] = v end
+                    end
+                    union[category] = true
+                end
+            end
+        end
+    end
+    return union
+end
+-- What the friends' curses are called here: some boons ask for one by name
+-- (Zeus against Froth, Ares against wounds, a crit against a hunter's mark).
+function E.partyNames(u, t)
+    if config.ShareEffects == false or not u.MPGlowIn or not net.isActive() or not S().route.runId or u.MPReg ~= S().room.key or u.IsDead then return end
+    local names
+    for _, x in pairs(u.MPGlowIn) do
+        if active(x, t, u) then
+            for _, g in ipairs(GLOWS) do
+                if EffectData[g[2]] and x.code:find(g[1], 1, true) and not (u.ActiveEffects or {})[g[2]] then
+                    if not names then
+                        names = {}
+                        for k, v in pairs(u.ActiveEffects or {}) do names[k] = v end
+                    end
+                    names[g[2]] = 1
+                end
+            end
+        end
+    end
+    return names
+end
+function E.partyDamage(base, attacker, victim, ...)
+    if type(victim) ~= "table" or not victim.MPGlowIn or not CurrentRun or attacker ~= CurrentRun.Hero
+        or S().applyingRemote then return base(attacker, victim, ...) end
+    local t = clock()
+    local union, names = E.partyCurses(victim, t), E.partyNames(victim, t)
+    if not union and not names then return base(attacker, victim, ...) end
+    local previous, before = victim.VulnerabilityEffects, victim.ActiveEffects
+    if union then victim.VulnerabilityEffects = union end
+    if names then victim.ActiveEffects = names end
+    local results = table.pack(pcall(base, attacker, victim, ...))
+    victim.VulnerabilityEffects, victim.ActiveEffects = previous, before
+    if not results[1] then error(results[2], 0) end
+    return table.unpack(results, 2, results.n)
+end
+-- Hitch, Blitz and Froth wait for hits on the enemy they are on. A friend's hit
+-- counts as well, unless that friend has the same curse there and feeds it
+-- himself. With several owners the first in the lobby does it, so one hit never
+-- pays twice; and damage that such a curse deals feeds none (m.ps).
+local function mineToFeed(u, from, letter, t)
+    for slot, x in pairs(u.MPGlowIn or {}) do
+        if (slot == from or slot < net.mySlot) and active(x, t, u) and x.code:find(letter, 1, true) then return false end
+    end
+    return true
+end
+function E.fedBy(u, from, amount)
+    if config.ShareEffects == false or type(amount) ~= "number" or amount <= 0 or not L().alive(u) or type(u.ActiveEffects) ~= "table" then return end
+    local t, on = clock(), u.ActiveEffects
+    local hit = { DamageAmount = amount, SourceProjectile = "OnlineCoopFriend", ImpactAngle = 0 }
+    if on.DamageShareEffect and ProcessDamageShare and mineToFeed(u, from, "H", t) then thread(ProcessDamageShare, u, hit) end
+    if on.DamageEchoEffect and DamageEchoProcess and mineToFeed(u, from, "Z", t) then DamageEchoProcess(u, hit) end
+    if on.AmplifyKnockbackEffect and CheckPoseidonFont and mineToFeed(u, from, "F", t) then CheckPoseidonFont(u, hit) end
+end
+-- Does this damage come from such a curse itself?
+function E.isEcho(args)
+    if type(args) ~= "table" then return false end
+    return args.PureDamage and true or args.EffectName == "DamageShareEffect" or args.SourceProjectile == "PoseidonEffectFont" or args.SourceProjectile == "ZeusEchoStrike" or false
 end
 local function glowShow(u, t)
 	local own = glowCode(u)
@@ -89,39 +193,66 @@ local function glowShow(u, t)
 	for _, g in ipairs(GLOWS) do
 		local want = false
 		for _, x in pairs(u.MPGlowIn or {}) do
-			if t - x.t < 5 and x.code:find(g[1], 1, true) then want = true end
+			if active(x, t, u) and x.code:find(g[1], 1, true) then want = true end
 		end
 		local d = EffectData[g[2]] or {}
-		if want and not u.MPGlowOn[g[1]] then
+		if own:find(g[1], 1, true) then u.MPGlowOn[g[1]] = nil
+        elseif want and not u.MPGlowOn[g[1]] then
 			u.MPGlowOn[g[1]] = true
 			local name = d.Vfx or d.InflictedVfx
-			if name and not own:find(g[1], 1, true) then
+			if name and not g.quiet and not own:find(g[1], 1, true) then
 				-- (where the game itself puts it on this enemy: on Typhon out of sight)
 				CreateAnimation({ Name = name, DestinationId = u.ObjectId, OffsetZ = d.Vfx and u.EffectVfxOffsetZ or nil, Scale = d.Vfx and u.EffectVfxScale or nil })
 			end
 		elseif not want and u.MPGlowOn[g[1]] then
 			u.MPGlowOn[g[1]] = nil
-			if d.Vfx and not own:find(g[1], 1, true) then StopAnimation({ Name = d.Vfx, DestinationId = u.ObjectId }) end
+			if d.Vfx and not g.quiet and not own:find(g[1], 1, true) then
+				StopAnimation({ Name = d.Vfx, DestinationId = u.ObjectId, PreventChain = d.StopVfxesPreventChain and true or nil })
+			end
+		end
+	end
+end
+-- The hands of a cast hold an enemy only in the game of the player who cast it.
+-- The host's went on, and with it everyone's copy walked out of the ring. So it
+-- is held here too, by the game's own effect, for as long as it is there.
+local HANDS = { "ImpactSlow", "ImpactGrip" }
+local function hold(u, t)
+	local held = false
+	for _, x in pairs(u.MPGlowIn) do
+		if t - x.t < 1.4 and active(x, t, u) and x.code:find("C", 1, true) then held = true end
+	end
+	if not held then return end
+	-- (this player's own ring holds it already)
+	if t - (u.MPHeld or 0) >= 0.5 and (u.ActiveEffects or {}).ImpactSlow then return end
+	u.MPHeld = t
+	for _, name in ipairs(HANDS) do
+		local d = EffectData[name] and (EffectData[name].DataProperties or EffectData[name].EffectData)
+		if d then
+			local data = {}
+			for k, v in pairs(d) do data[k] = v end
+			data.Duration = 0.3
+			ApplyEffect({ DestinationId = u.ObjectId, Id = CurrentRun.Hero.ObjectId, EffectName = name, DataProperties = data })
 		end
 	end
 end
 function E.glowTick(t)
 	local room = S().room
 	if config.ShareEffects == false or not net.isActive() or not S().route.runId or not room.key or t < (E.nextGlow or 0) then return end
-	E.nextGlow = t + 0.2
+	E.nextGlow = t + 0.12
 	for _, u in ipairs(room.units or {}) do
 		if u.MPReg == room.key and L().alive(u) and u.ActivationFinished then
 			local code = glowCode(u)
-			if code ~= (u.MPGlow or "") or code ~= "" and t - (u.MPGlowAt or 0) > 2 then
+			if code ~= (u.MPGlow or "") or code ~= "" and t - (u.MPGlowAt or 0) > 1 then
 				u.MPGlow, u.MPGlowAt = code, t
-				L().send({ e = "glow", rk = room.key, l = L().lidOf(room, u), sk = u.MPSpawnKey, n = u.Name, g = code })
+				u.MPGlowSeq = (u.MPGlowSeq or 0) + 1
+                L().send({ e = "glow", seq = u.MPGlowSeq, ph = u.CurrentPhase, rk = room.key, l = L().lidOf(room, u), sk = u.MPSpawnKey, n = u.Name, g = code })
 			end
-			if u.MPGlowIn then glowShow(u, t) end
+			if u.MPGlowIn then glowShow(u, t) hold(u, t) end
 		elseif u.MPGlowOn and next(u.MPGlowOn) and u.IsDead then
 			-- the game takes off its own effects as an enemy dies, but doesn't know of these
 			for _, g in ipairs(GLOWS) do
 				local d = EffectData[g[2]] or {}
-				if u.MPGlowOn[g[1]] and d.Vfx then StopAnimation({ Name = d.Vfx, DestinationId = u.ObjectId, IncludeCreatedAnimations = true, PreventChain = true }) end
+				if u.MPGlowOn[g[1]] and d.Vfx and not g.quiet then StopAnimation({ Name = d.Vfx, DestinationId = u.ObjectId, IncludeCreatedAnimations = true, PreventChain = true }) end
 			end
 			u.MPGlowOn, u.MPGlowIn = nil, nil
 		end
@@ -129,11 +260,16 @@ function E.glowTick(t)
 end
 function E.receiveGlow(from, m)
 	local room = S().room
-	if config.ShareEffects == false or m.rk ~= room.key or type(m.g) ~= "string" or #m.g > 3 then return end
+	if config.ShareEffects == false or m.rk ~= room.key or type(m.g) ~= "string" or #m.g > #GLOWS then return end
+	for c in m.g:gmatch(".") do if not CODES[c] then return end end
 	local u = room.byLid[m.l] or (m.sk and room.byKey[m.sk])
 	if not u or u.Name ~= m.n or not L().alive(u) then return end
 	u.MPGlowIn = u.MPGlowIn or {}
-	u.MPGlowIn[from] = { code = m.g, t = clock() }
+	if u.MPReg ~= room.key or (m.ph and m.ph ~= u.CurrentPhase) or (m.sk and u.MPSpawnKey and m.sk ~= u.MPSpawnKey) then return end
+    local old = u.MPGlowIn[from]
+    if m.seq ~= nil and (type(m.seq) ~= "number" or m.seq < 1 or m.seq % 1 ~= 0) then return end
+    if old and old.seq and m.seq and old.seq >= m.seq and clock() - old.t < 3 then return end
+    u.MPGlowIn[from] = { code = m.g, t = clock(), seq = m.seq, phase = u.CurrentPhase }
 end
 
 -- ------------------------------------------------- the room's own weapons
@@ -602,6 +738,25 @@ end
 E.events = { glow = E.receiveGlow, mend = E.receiveMend, bump = E.receiveBump, oil = E.receiveOil, lash = E.receiveLash, lift = E.receiveLift, spring = E.receiveSpring, broke = E.receiveBroke, cover = E.receiveCover, effect = E.receive, fix = E.receiveFix, fuse = E.receiveFuse, trap = E.receiveTrap }
 
 function E.install(hook)
+    for _, name in ipairs({ "CalculateDamageMultipliers", "CalculateCritChance", "CalculateDoubleDamageChance" }) do
+        if type(game[name]) == "function" then hook(name, E.partyDamage) end
+    end
+    if type(game.PolymorphStunClear) == "function" then
+        -- a friend's sheep: what this player's own hex would do as it ends, it did not earn
+        hook("PolymorphStunClear", function(base, args, ...)
+            local u = type(args) == "table" and args.Victim
+            local sheep = type(u) == "table" and u.MPSheep
+            if type(u) == "table" then u.MPSheep = nil end
+            local trait = sheep and HasHeroTraitValue("PolymorphHealthMultiplier")
+            if not trait then return base(args, ...) end
+            local mine = trait.PolymorphHealthMultiplier
+            trait.PolymorphHealthMultiplier = nil
+            local res = table.pack(pcall(base, args, ...))
+            trait.PolymorphHealthMultiplier = mine
+            if not res[1] then error(res[2], 0) end
+            return table.unpack(res, 2, res.n)
+        end)
+    end
 	if type(game.TimeElementalHealApply) == "function" then
 		E.mendBase = game.TimeElementalHealApply
 		hook("TimeElementalHealApply", function(base, args) return E.mend(base, args) end)
@@ -665,10 +820,14 @@ function E.install(hook)
 		-- a friend's effect sets off none of this player's own boons
 		local cache = CurrentRun.Hero.HeroTraitValuesCache
 		local mine = cache and cache.OnEffectApplyFunction
-		if not mine then return base(victim, args, ...) end
-		cache.OnEffectApplyFunction = {}
+		local tag = name == "PolymorphTag" and EffectData.PolymorphTag
+		if not mine and not tag then return base(victim, args, ...) end
+		if mine then cache.OnEffectApplyFunction = {} end
+		local shot = tag and tag.FireProjectileOnApply -- its hit comes from that friend's game
+		if tag then tag.FireProjectileOnApply, victim.MPSheep = nil, true end
 		local res = table.pack(pcall(base, victim, args, ...))
-		cache.OnEffectApplyFunction = mine
+		if mine then cache.OnEffectApplyFunction = mine end
+		if tag then tag.FireProjectileOnApply = shot end
 		if not res[1] then error(res[2], 0) end
 		return table.unpack(res, 2, res.n)
 	end)

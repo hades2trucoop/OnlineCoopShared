@@ -402,7 +402,11 @@ end
 
 function P.tick()
 	local h, t = hero(), clock()
-	if P.asked and t - P.asked.t > 4 then P.asked = nil end
+	-- The fall animation and room setup can both outlast the old 4s timeout.
+    -- Reserve until the recipient resolves the request, even across a door.
+    if P.asked and (not CurrentRun or P.asked.owner ~= CurrentRun or
+        t - P.asked.t > 30 and not P.asked.accepted or
+        t - P.asked.t > 90) then P.asked = nil end
 	S().guard("revivePicker",P.choiceTick)
 	S().guard("dimmedToken",P.tokenTick)
 	local d = P.down
@@ -448,7 +452,7 @@ function P.tick()
 	if d.revive and not room.Leaving and not L().settingUp() then
 		local from = d.revive
 		P.rise(from)
-		L().send({ e = "risen", run = L().runTag(), by = from })
+		L().send({ e = "risen", run = L().runTag(), by = from, request = d.request })
 		S().notify("Revived by " .. L().playerName(from))
 		return
 	end
@@ -475,8 +479,9 @@ function P.useToken(to)
 	local valid=false
     for _,slot in ipairs(P.fallen()) do if slot==to then valid=true break end end
     if not valid then return false end
-	P.asked = { slot = to, t = clock() }
-	L().send({ e = "revive", run = L().runTag(), to = to })
+	CurrentRun.MPReviveSeq = (CurrentRun.MPReviveSeq or 0) + 1
+    P.asked = { slot = to, t = clock(), owner = CurrentRun, seq = CurrentRun.MPReviveSeq }
+	L().send({ e = "revive", run = L().runTag(), to = to, request = P.asked.seq })
 	return true
 end
 
@@ -488,23 +493,39 @@ function P.receive(from, m)
 		if r then r.dn = true end
 		S().notify(L().playerName(from) .. " has fallen" .. (P.tokens() > 0 and ". You have a revive token" or ""))
 	elseif m.e == "revive" and m.to == L().me() then
-		if P.down and not P.down.revive then P.down.revive = from end
+		if P.down and not P.down.revive then
+            P.down.revive, P.down.request = from, m.request
+        end
+        if m.request then
+            local accepted = P.down and P.down.revive == from and P.down.request == m.request
+            L().send({e="reviveReply",run=m.run,to=from,request=m.request,ok=accepted or false})
+        end
+    elseif m.e=="reviveReply" and m.to==L().me() and P.asked and P.asked.slot==from
+        and P.asked.owner==CurrentRun and m.request==P.asked.seq then
+        if m.ok then P.asked.accepted=true else P.asked=nil end
 	elseif m.e == "risen" then
 		if r then r.dn = nil end
 		P.fellAt[from] = nil
-		if m.by == L().me() and P.asked and P.asked.slot == from then
+		local mine = P.asked and P.asked.owner==CurrentRun and P.asked.slot==from
+        if m.by == L().me() and mine and (not m.request or P.asked.seq==m.request) then
 			CurrentRun.MPTokens = math.max(0, P.tokens() - 1)
 			P.asked = nil
 			MP_Stats.add("revives", 1)
 			S().notify("You revived " .. L().playerName(from))
 		else
-			S().notify(L().playerName(from) .. " is back")
+			if mine and m.by ~= L().me() then P.asked=nil end
+            S().notify(L().playerName(from) .. " is back")
 		end
 	end
 end
 
 function P.bought()
-	CurrentRun.MPTokens = P.tokens() + 1
+	CurrentRun.MPTokens = math.max(1, P.tokens())
+    local room = CurrentRun.CurrentRoom
+    if room and room.MPTokenId then
+        room.MPTokenId = nil
+        room.MPTokenSold = true
+    end
 	S().notify("Revive token bought. It works at any time, even mid-fight")
 end
 
@@ -576,6 +597,25 @@ function P.shopRow(spots, free, people, blocked)
 	return out, place(first and 1 or #row + 1)
 end
 
+-- The token's name, on the plate the game puts behind its own prompts, like our
+-- other signs. The plate sits 80 above what carries it, so the text does too.
+function P.nameToken(id, room, text, dim)
+	local old = P.tokenName
+	P.tokenName = nil
+	if old then pcall(DestroyTextBox, { Id = old.id }) pcall(Destroy, { Id = old.id }) end
+	if not id then return end
+	local sign = SpawnObstacle({ Name = "BlankObstacle", Group = "Combat_UI_World", DestinationId = id, OffsetY = P.NAME_ABOVE + 80 })
+	if not sign then return end
+	P.tokenName = { id = sign, of = id, room = room }
+	local shade = dim and 0.7 or 1
+	pcall(CreateTextBox, { Id = sign, Text = text, OffsetY = -80, Font = "P22UndergroundSCMedium", FontSize = 16, Color = { shade, shade, shade, 1 },
+		Justification = "Center", OutlineThickness = 2, OutlineColor = { 0, 0, 0, 1 }, ShadowColor = { 0, 0, 0, 1 }, ShadowOffset = { 0, 2 } })
+	pcall(SetAnimation, { DestinationId = sign, Name = "InteractBacking" })
+	-- (the plate leaves room by the length of the text: too much beside a long one)
+	if #text > 16 then pcall(SetScaleX, { Id = sign, Fraction = 0.82 }) end
+end
+P.NAME_ABOVE = -285 -- above the price, clear of the ware itself
+
 -- Charon's shop: one token for each player who carries none, beside his wares.
 function P.stock(room, at)
 	if config.ReviveTokens == false or not shared() or type(room) ~= "table"
@@ -590,13 +630,14 @@ function P.stock(room, at)
 		used[item.KitId] = true
 		if p and p.X then spots[#spots + 1] = { X = p.X, Y = p.Y } items[#spots] = item end
 	end
-	if #spots == 0 then return end
+	if #spots == 0 and not at then return end
 	for _, id in pairs(GetIdsByType and GetIdsByType({ Name = "LootPoint" }) or {}) do
 		local p = not used[id] and GetLocation({ Id = id })
 		if p and p.X then free[#free + 1] = p end
 	end
 	for id, u in pairs(ActiveEnemies or {}) do
-		local p = not u.IsDead and GetLocation({ Id = id })
+		-- (a familiar strolls about: it kept the token half a room away)
+		local p = not u.IsDead and not tostring(u.Name):find("Familiar", 1, true) and GetLocation({ Id = id })
 		if p and p.X then people[#people + 1] = p end
 	end
 	local function blocked(x, y)
@@ -616,7 +657,7 @@ function P.stock(room, at)
 	end
 	local spot = SpawnObstacle({ Name = "InvisibleTarget", LocationX = at.X, LocationY = at.Y, Group = "Scripting" })
 	if not spot then return end
-	if P.tokens() > 0 then
+	if P.tokens() > 0 or (MP_Gifts and MP_Gifts.reserved and MP_Gifts.reserved()) then
 		P.shownToken(SpawnObstacle({ Name = "LastStandDrop", DestinationId = spot, Group = "Standing" }), room)
 		if P.dimmed then P.dimmed.at = at end
 		return
@@ -635,10 +676,8 @@ function P.stock(room, at)
 	item.CanDuplicate, item.CanReceiveGift = false, false
 	pcall(SetObstacleProperty, { Property = "MagnetismWhileBlocked", Value = 0, DestinationId = id })
 	pcall(SetObstacleProperty, { Property = "Magnetism", Value = 0, DestinationId = id })
-	pcall(CreateTextBox, { Id = id, Text = "Revive Token", FontSize = 18, OffsetY = -112, Color = { 0.63, 1.0, 0.63, 1 },
-		Font = "P22UndergroundSCMedium", Justification = "Center", ShadowColor = { 0, 0, 0, 1 }, ShadowOffset = { 0, 2 },
-		OutlineThickness = 2, OutlineColor = { 0, 0, 0, 1 } })
-	room.MPTokenId = id
+	P.nameToken(id, room, "Revive Token")
+	room.MPTokenId, room.MPTokenAt = id, at
 	S().logLine("Revive token on sale for " .. cost())
 end
 
@@ -648,21 +687,40 @@ function P.shownToken(id, room)
 	pcall(UseableOff, { Id = id })
 	pcall(SetColor, { Id = id, Color = { 0.35, 0.35, 0.35, 1 } })
 	pcall(SetAlpha, { Id = id, Fraction = 0.6, Duration = 0 })
-	pcall(CreateTextBox, { Id = id, Text = "Revive Token", FontSize = 18, OffsetY = -112, Color = { 0.6, 0.6, 0.6, 1 },
-		Font = "P22UndergroundSCMedium", Justification = "Center", ShadowColor = { 0, 0, 0, 1 }, ShadowOffset = { 0, 2 },
-		OutlineThickness = 2, OutlineColor = { 0, 0, 0, 1 } })
-	pcall(CreateTextBox, { Id = id, Text = "You already have one", FontSize = 15, OffsetY = -88, Color = { 0.6, 0.6, 0.6, 1 },
-		Font = "P22UndergroundSCMedium", Justification = "Center", ShadowColor = { 0, 0, 0, 1 }, ShadowOffset = { 0, 2 },
-		OutlineThickness = 2, OutlineColor = { 0, 0, 0, 1 } })
-	P.dimmed = { id = id, room = room, gen = S().gen }
+	P.nameToken(id, room, P.tokens() > 0 and "Revive Token - You already have one" or "Revive Token - On its way", true)
+	P.dimmed = { id = id, room = room, pending = P.tokens()==0 }
 	S().logLine("Revive token not for sale: one is carried already")
 end
 
 function P.tokenTick()
-	local d = P.dimmed
+    local room = CurrentRun and CurrentRun.CurrentRoom
+    if not room or room.Leaving then P.dimmed, P.tokenName = nil return end
+    if P.tokenName and P.tokenName.room ~= room then P.tokenName = nil end -- went with its room
+    local sign = P.tokenName
+    if sign and (room.MPTokenId ~= sign.of and not (P.dimmed and P.dimmed.id == sign.of)) then P.nameToken() end
+    local pending = MP_Gifts and MP_Gifts.reserved and MP_Gifts.reserved()
+    if room.MPTokenSold and room.MPTokenAt and P.tokens()==0 and not pending then
+        room.MPTokenSold = nil
+        P.stock(room, room.MPTokenAt)
+    end
+    if room.MPTokenId and (P.tokens()>0 or pending) and not P.dimmed then
+        local id = room.MPTokenId
+        room.MPTokenId = nil
+        pcall(DestroyTextBox, { Id = id })
+        P.shownToken(id,room)
+        P.dimmed.at=room.MPTokenAt
+    end
+    local d = P.dimmed
 	if not d then return end
-	if d.gen ~= S().gen or CurrentRun.CurrentRoom ~= d.room then P.dimmed = nil return end
-	if P.tokens() > 0 then return end
+	-- (Sync.gen moves on while one stands here: it can't tell whether this is still the shop)
+	if CurrentRun.CurrentRoom ~= d.room or d.room.Leaving then P.dimmed = nil return end
+	if d.pending and P.tokens()>0 then
+        pcall(DestroyTextBox, { Id=d.id })
+        P.shownToken(d.id,room)
+        P.dimmed.at=d.at
+        return
+    end
+    if P.tokens() > 0 or pending then return end
 	P.dimmed = nil
 	pcall(DestroyTextBox, { Id = d.id })
 	pcall(Destroy, { Id = d.id })
@@ -932,9 +990,17 @@ function P.hudTick()
         key[#key+1] = slot .. ":" .. tostring(r.p or r.bz or false) .. ":" .. tostring(r.dn) .. ":" .. tostring(S().voteOf(slot) ~= nil) .. tostring(S().isReady(slot)) .. ":" .. labelName(net.players[slot].name)
     end
     key = table.concat(key,"|")
+    -- Drawn while the next map was still loading, it goes away with the old one.
+    if panel and clock() > (panel.look or 0) then
+        panel.look = clock() + 1
+        if panel.gen ~= S().gen or IdExists and panel.ids[1] and not IdExists({ Id = panel.ids[1] }) then
+            dropPrompts(panel.ids)
+            panel = nil
+        end
+    end
     if not panel or panel.room ~= room or panel.key ~= key or not P.hudVisible then
         P.clearHUD()
-        panel = { room=room, ids={}, bars={} }
+        panel = { room=room, ids={}, bars={}, gen=S().gen, look=clock()+1 }
         -- Small and without a box: names, bars and the token count over the game.
         local K = P.HUD_SCALE
         local x,y = P.down and 135 or ScreenWidth-125, P.down and 122 or 92

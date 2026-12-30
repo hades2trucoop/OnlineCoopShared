@@ -77,6 +77,9 @@ function V.release()
     if not loan then return end
     loan, owner, starting = nil, nil, nil
     refresh()
+    -- the game writes the points down anew in every room (PatchLogic), the
+    -- host's while this run lasted: from here on they are the own ones again
+    if GameState and GetTotalSpentShrinePoints then GameState.SpentShrinePointsCache=GetTotalSpentShrinePoints() end
 end
 function V.begin(spec)
     V.release()
@@ -147,6 +150,41 @@ function V.disconnected()
     owner.MPSharedVows=nil
     V.release()
     CurrentRun.ActiveBiomeTimer=GetNumShrineUpgrades("BiomeSpeedShrineUpgrade")>0
+end
+-- The countdown of the Vow of Time started when each player's game had loaded,
+-- and stood still only for whoever was choosing something. One clock for the
+-- party: the host's. And it stands still for all while it does for anybody.
+local BLOCK="OnlineCoopClock"
+local function held(flags)
+    for name,on in pairs(type(flags)=="table" and flags or {}) do if on and name~=BLOCK then return true end end
+    return false
+end
+local function running() return CurrentRun and CurrentRun.ActiveBiomeTimer and type(CurrentRun.BiomeTime)=="number" and not CurrentHubRoom end
+function V.clockState(state)
+    if not running() then return end
+    state.bt=math.floor(CurrentRun.BiomeTime*100)/100
+    if not MP_Party.down and (held(CurrentRun.BlockTimerFlags) or MapState and held(MapState.BlockTimerFlags)) then state.tp=true end
+end
+function V.clock(t)
+    local run=CurrentRun
+    if not run or type(run.BlockTimerFlags)~="table" then return end
+    local s=MP_Sync
+    local stop=false
+    if running() and net.isActive() and s.route.runId and config.FollowHostRoute~=false then
+        local tag=s.own.runTag()
+        for slot,r in pairs(s.remote) do
+            if net.players[slot] and r.ir and not r.dead and r.fr==tag and t-(r.t or 0)<3 then
+                if r.tp and not r.dn then stop=true end
+                -- (between two rooms the time for a new region may be added in one game before the other)
+                if slot==1 and not net.isHost() and type(r.bt)=="number" and r.m==s.mapName and not r.nr then
+                    local theirs=r.bt-((r.tp or stop) and 0 or math.min(1,math.max(0,t-(r.t or t))))
+                    if math.abs(run.BiomeTime-theirs)>0.35 then run.BiomeTime=theirs end
+                end
+            end
+        end
+    end
+    if stop and not run.BlockTimerFlags[BLOCK] then AddTimerBlock(run,BLOCK)
+    elseif not stop and run.BlockTimerFlags[BLOCK] then RemoveTimerBlock(run,BLOCK) end
 end
 function V.install(hook)
     net.onPartyStop=V.disconnected
