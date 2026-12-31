@@ -1,6 +1,6 @@
 # Online Co-op Shared
 
-Play Hades II together: 2 to 4 players in the same rooms, over private Steam lobbies and invites.
+Play full Hades II runs with 2 to 4 players, over private Steam lobbies and invites. Everyone fights the same enemies and bosses in the same rooms, and builds their own Melinoë.
 
 Experimental, unofficial fan mod. Windows, Steam version of the game.
 
@@ -8,18 +8,35 @@ Experimental, unofficial fan mod. Windows, Steam version of the game.
 
 ## Features
 
-- Shared rooms, enemies and bosses. Enemy movement, attacks and warnings come from the host's game, so everyone sees the same fight.
-- Everyone has their own boons, rewards and shops.
-- Everyone votes on the next door. The most votes win, a tie is drawn by lot.
-- If you fall, you watch the others. A Revive Token from Charon's shop brings a fallen friend back.
-- Play fixed and random Chaos Trials together. Everyone needs to unlock the selected Trial. Random Trials roll each player's equipment separately.
-- The host sets the party's Vows. Your own unlocks still determine Fear credit.
-- Vote on Charon's Zagreus contract when everyone has access. Dreams remain solo.
+**One fight for everyone**
+
+- Enemies, bosses and their attacks are the same on every screen. Every player's hits count, and health stays in step.
+- Bosses wait until everyone is there and change stages together. A player who arrives late catches up.
+- Artemis, Heracles, Icarus and Nemesis fight for the whole party.
 - Curses, casts and boons that react to them work together across the party.
-- See your friends' builds in your boon list.
 - Enemy health grows with the size of the party.
+
+**Your own build, one route**
+
+- Everyone has their own boons, rewards and shops.
+- Everyone votes on the next door. The most votes win, a tie is drawn by lot. The host can change that rule.
+- See your friends' builds in your boon list, and the party's results after the run.
+
+**Nobody is out for good**
+
+- If you fall, you watch the others. A Revive Token from Charon's shop brings a fallen friend back.
+- If your connection drops, the mod reconnects you to the run.
 - Shared runs can be continued another day.
-- Direct IP / LAN as an alternative to Steam.
+
+**Both routes, special rooms included**
+
+- Underworld and surface, from the first room to Chronos and Typhon.
+- City of Ephyra, the ships in the Rift of Thessaly, the locked trapdoors in Oceanus, the cages in the Fields of Mourning, Infernal Troves, and Chaos gates bought at a Well of Charon.
+- Fixed and random Chaos Trials. Everyone needs to unlock the selected Trial. Random Trials roll each player's equipment separately.
+- The host sets the party's Vows. Your own unlocks still determine Fear credit.
+- Vote on Charon's Zagreus contract when everyone has access.
+
+Dream runs are solo only for now. Direct IP / LAN is there as an alternative to Steam.
 
 ## Install
 
