@@ -348,6 +348,7 @@ function G.install(hook)
             if u and u.IsBoss and data and data.MoveDumbFireWeapons then
                 if not sync().barrier(u) then return end
                 sync().guard("stageWait", MP_Combat.awaitStage,u)
+                if u.ReachedAIStageEnd then return end
                 sync().guard("moveWind", MP_Combat.begin,u,data)
             end
             return base(u,id,data,...)
@@ -421,6 +422,13 @@ function G.install(hook)
         if not sync().waitConversation(u) or not sync().barrier(u) then return end
         if sync().room and type(u)=="table" and u.MPReg and not sync().talking() and not sync().otherTalking() then sync().room.fightOn=true end
         sync().guard("stageWait", MP_Combat.awaitStage, u)
+        -- His stage ended while he waited for the others. He used to begin this attack
+        -- all the same and changed stage only in the middle of it, 3 to 6 seconds late.
+        -- It ends here the way the game ends an attack then (EnemyAILogic.lua:1786).
+        if type(u)=="table" and u.IsBoss and u.ReachedAIStageEnd and type(data)=="table" then
+            data.ForcedEarlyExit=true
+            return true
+        end
         sync().guard("combatWind", MP_Combat.begin, u, data)
         sync().guard("combatQuiet", MP_Combat.quiet, u, data)
         if not (available() and net.isHost() and standard(u) and data and data.WeaponName == "GuardMelee") then

@@ -58,6 +58,76 @@ local function preyHere(u,key)
     local e = u.MPHelper and type(key)=="string" and (r.byKey and r.byKey[key] or r.combatUnits[key])
     return e and not e.IsDead and e.ObjectId or nil
 end
+-- Every game plays a helper's hits by itself. One that connected here and missed
+-- on another screen left the enemy with up to a third more health there. So each
+-- tells how much of an enemy its helpers have taken off by now, and whoever is
+-- behind catches up. A hit that lands late after that is not counted twice.
+C.AID_WAIT,C.AID_BACK = 0.7,3
+local function byHelper(args)
+    local a = type(args)=="table" and args.AttackerTable
+    return type(a)=="table" and type(a.Name)=="string" and a.Name:find("^NPC_")~=nil
+end
+function C.aided(u,args,hp,armor)
+    local r = MP_Sync.room
+    if not byHelper(args) or config.ShareEnemyDamage==false or not MP_Sync.route.runId or not r.key or u.MPReg~=r.key
+        or u.IsBoss or u.IsAlly or u.Charmed or type(hp)~="number" or type(u.Health)~="number" then return end
+    local key,size = u.MPSpawnKey or u.CombatKey,tonumber(u.MaxHealth)
+    if not key or not size or size<=0 then return end
+    local lost = math.max(0,hp-u.Health)+math.max(0,(tonumber(armor) or 0)-(tonumber(u.HealthBuffer) or 0))
+    if lost<=0 then return end
+    local credit = u.MPAidCredit
+    if credit and now()-credit.at>C.AID_BACK then credit,u.MPAidCredit = nil,nil end
+    if credit and not u.IsDead and u.Health>0 then
+        local back = math.min(credit.a*size,lost)
+        credit.a,lost = credit.a-back/size,lost-back
+        if credit.a<=0.0001 then u.MPAidCredit=nil end
+        u.Health = math.min(size,u.Health+back)
+        MP_Sync.redrawHealth(u)
+        if lost<=0 then return end
+    end
+    u.MPAid = (u.MPAid or 0)+lost/size
+    r.aidOut = r.aidOut or {}
+    r.aidOut[key] = u
+end
+function C.receiveAid(m)
+    local r = MP_Sync.room
+    if m.rk~=r.key or type(m.sk)~="string" or not finite(m.by) or m.by<=0 or m.by>20 then return end
+    r.aidIn = r.aidIn or {}
+    local k = r.aidIn[m.sk]
+    if not k then
+        local n=0 for _ in pairs(r.aidIn) do n=n+1 end
+        if n>=120 then return end
+        k={n=m.n,t=0,at=now()} r.aidIn[m.sk]=k
+    end
+    if k.n==m.n then k.t=math.max(k.t,m.by) end
+end
+function C.tickAid()
+    local r,t = MP_Sync.room,now()
+    if r.aidOut and t>=(r.aidAt or 0) then
+        r.aidAt=t+0.1
+        for key,u in pairs(r.aidOut) do
+            if not u.IsDead then net.sendEvent({e="aid",rk=r.key,sk=key,n=u.Name,by=math.floor(u.MPAid*10000+0.5)/10000}) end
+        end
+        r.aidOut=nil
+    end
+    if not r.aidIn then return end
+    for key,k in pairs(r.aidIn) do
+        local u = r.byKey and r.byKey[key] or r.combatUnits and r.combatUnits[key]
+        if r.done and r.done[key] or u and (u.IsDead or u.Name~=k.n) or t-k.at>30 then r.aidIn[key]=nil
+        elseif u and u.ActivationFinished and t-k.at>=C.AID_WAIT then
+            local gap,size = k.t-(u.MPAid or 0),tonumber(u.MaxHealth)
+            r.aidIn[key]=nil
+            if gap>0.0005 and size then
+                u.MPAid=k.t
+                local c = u.MPAidCredit
+                u.MPAidCredit={a=(c and t-c.at<=C.AID_BACK and c.a or 0)+gap,at=t}
+                MP_Sync.applyHit(r,u,{a=gap*size,mh=size})
+            end
+        end
+    end
+    if next(r.aidIn)==nil then r.aidIn=nil end
+end
+
 -- With several waves, chance decides whether a helper comes with the first or
 -- the second. The same chance for everyone in the room.
 function C.helperChance()
@@ -447,7 +517,17 @@ local function order(u,fn,...)
     if u.Ordered==mine then u.Ordered=nil end
 end
 
+-- Friend: many attacks push the enemy along (the wolves' bites, a gold elemental's
+-- recoil). Pushed by its own copy as well, a moment later and turned a little
+-- otherwise, it went its own way and was drawn back to the host's. The host's
+-- way carries it alone: half as far off, measured over some thousand pictures.
+function C.carried(u,data)
+    if u.ImmuneToDisplacement or u.IsStationary then return end -- (these aren't moved to the host's place)
+    for _,k in ipairs({"PreAttackSelfVelocity","ChargeSelfVelocity","FireSelfVelocity","FireTickSelfVelocity","PostAttackSelfVelocity"}) do data[k]=nil end
+end
+
 function C.perform(u,m,data)
+    C.carried(u,data)
     if finite(m.pd) then data.PreAttackDuration = math.max(0,math.min(m.pd,20)) end
     if m.held then
         -- it began later here: the last part of the warning is cut as well, or the host's enemy is gone before this one strikes
@@ -1261,7 +1341,7 @@ function C.stride(u,m)
     local vx,vy=m.vx,m.vy
     if not finite(vx) or not finite(vy) then return end
     local v=math.sqrt(vx*vx+vy*vy)
-    if v<60 then return end
+    if v<60 or v>1400 then return end -- a dash isn't a walk
     local ux,uy=vx/v,vy/v
     local x,y=m.x+ux*400,m.y+uy*400
     local spot=u.MPStride
@@ -1291,7 +1371,9 @@ function C.pace(u,m,t)
     local dt=old and t-old.t or 0
     if dt<0.02 or dt>0.3 then return end
     local x,y,a=(m.x-old.x)/dt,(m.y-old.y)/dt,turned(m.a,old.a)
-    if x*x+y*y>1960000 then x,y=0,0 end -- a leap to somewhere else isn't a pace
+    -- a leap to somewhere else isn't a pace. (A dash is: cut off at 1400 a second,
+    -- the wolves' passed for a leap, and their place went on in steps.)
+    if x*x+y*y>7840000 then x,y=0,0 end
     if math.abs(a)>60 then a=0 end
     m.vx,m.vy,m.va=math.floor(x+0.5),math.floor(y+0.5),math.floor(a/dt+0.5)
 end
@@ -1479,7 +1561,7 @@ function C.awaitStage(u)
     if not net.isHost() then
         -- The independent guest AI may get through the intro first.
         -- C.tick still announces readiness while this coroutine waits.
-        while active(u) and stageKey(u)==k and now()<deadline do
+        while active(u) and stageKey(u)==k and not u.ReachedAIStageEnd and now()<deadline do
             if fresh(u) and sameStage(u,u.CombatPose) and u.WarnWeapon
                 and u.WarnAI==u.AIStageActive and u.WarnPhase==u.CurrentPhase then return end
             local host=MP_Sync.remote[1]
@@ -1488,12 +1570,12 @@ function C.awaitStage(u)
         end
         return
     end
-    while active(u) and stageKey(u)==k and now()<deadline do
+    while active(u) and stageKey(u)==k and not u.ReachedAIStageEnd and now()<deadline do
         local ready=true
         for slot in pairs(net.players) do
             -- Someone who fell or stayed in the Crossroads never gets here.
             local r=MP_Sync.remote[slot]
-            local away=r and (r.dead or r.dn or r.ir==false)
+            local away=r and (r.dead or r.dn or r.ir==false) or u.MPBeatenBy and u.MPBeatenBy[slot]
             if slot~=1 and not away and (not u.StagePeers or u.StagePeers[slot]~=k) then ready=false break end
         end
         if ready then return end

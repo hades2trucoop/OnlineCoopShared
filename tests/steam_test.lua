@@ -343,7 +343,7 @@ for _,count in ipairs({2,3,4}) do
     local h,g=peers[1],peers[2]
     for i,p in ipairs(peers) do
         assert(p.MP_Net.count()==count)
-        p.MP_Net.sendState({x=10*i,y=0,hp=100,m="F_Combat08",fr="test",ir=true,dp=1})
+        p.MP_Net.sendState({x=10*i,y=0,hp=100,m="F_Combat08",fr="test",ir=true,dp=1,aw=i==1 or nil})
     end
     advance(12)
     for _,p in ipairs(peers) do

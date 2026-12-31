@@ -65,6 +65,41 @@ for _,count in ipairs({2,3,4}) do
     h.MP_Net.players[2]=nil
     s.checkBoss(u,h.MP_Combat.stageKey(u),now)
     assert(u.Checkpoint.open)
+    -- somebody who has beaten him already isn't waited for at his next stages
+    h.MP_Net.players[2]={name="P2"} u.AIStageActive=3
+    s.remote[2]={ir=true,fr=s.own.runTag(),dp=s.own.depth(),m="F_Combat08",t=now}
+    s.checkBoss(u,h.MP_Combat.stageKey(u),now) assert(not u.Checkpoint.open,"didn't wait for a friend who still fights")
+    s.beatenBy(u,2) s.checkBoss(u,h.MP_Combat.stageKey(u),now) assert(u.Checkpoint.open or count>2,"waited for one who is through")
+    -- his stage ends while he waits: the wait is over, and no attack begins any more
+    u.AIStageActive,u.MPBeatenBy,u.ActivationFinished=4,nil,true
+    s.remote[2].t=now s.checkBoss(u,h.MP_Combat.stageKey(u),now) s.room.pendingUntil=now+60
+    local out local co=coroutine.create(function() out=s.barrier(u) end)
+    assert(coroutine.resume(co)) assert(out==nil,"didn't wait at all")
+    u.ReachedAIStageEnd=true assert(coroutine.resume(co)) assert(out==true and coroutine.status(co)=="dead","still waiting after his stage was over")
+    local struck local base=h.MP_Combat.attackBase
+    local data={WeaponName="ChronosRadial3"} local r
+    co=coroutine.create(function() r=h.DoAttack(u,data) end) assert(coroutine.resume(co))
+    assert(r==true and data.ForcedEarlyExit,"began an attack in a stage that was over")
+    u.ReachedAIStageEnd=nil
+    -- a guest's boss opens the fight with the host's, however long the host still waits for a slow loader
+    local at,old=1000,{z.hostInRoom,g.MP_Net.now,z.room.begun}
+    local gu=g.boss gu.ReachedAIStageEnd,gu.InTransition,gu.IsDead,gu.ActivationFinished,gu.MPBeatenBy=nil,nil,nil,nil,nil
+    local here,asked=true,0 z.hostInRoom=function() return here end z.room.begun=nil z.room.pendingUntil=nil
+    local send=g.MP_Net.sendEvent g.MP_Net.sendEvent=function(m,...) if m.e=="onFeet" then asked=asked+1 return end return send(m,...) end
+    local wait0=g.wait g.wait=function(n) now=now+(n or 0) return coroutine.yield() end
+    local function wake(x,n) for i=1,n do if coroutine.status(x)=="dead" then return end assert(coroutine.resume(x)) end end
+    local first=coroutine.create(function() z.barrier(gu) end) wake(first,500)
+    assert(coroutine.status(first)~="dead","the guest's boss attacked before the host's") assert(asked>1,"never asked the host "..asked)
+    z.room.begun={[gu.CombatKey]=true} wake(first,300) assert(coroutine.status(first)=="dead","waited on although the host's has begun")
+    z.room.begun=nil here=false first=coroutine.create(function() z.barrier(gu) end) wake(first,300) assert(coroutine.status(first)=="dead","waited for a host who isn't there")
+    -- he waits for a slow loader once, not again at every attack
+    local mf=z.missingFromRoom z.missingFromRoom=function() return {"Circe"} end z.room.gaveUp=nil
+    local function rounds() local n=0 local x=coroutine.create(function() z.barrier(gu) end) while coroutine.status(x)~="dead" and n<2000 do n=n+1 assert(coroutine.resume(x)) end return n end
+    local long,short=rounds(),rounds() assert(long>300 and short<200,"waited for the same loader again "..long.." "..short)
+    -- and one who is beaten elsewhere waits for nobody
+    z.room.gaveUp=nil gu.MPBeatenBy,gu.MPFinishing={[1]=true},true assert(rounds()<3,"a beaten boss still waited") gu.MPBeatenBy,gu.MPFinishing=nil,nil
+    z.missingFromRoom,z.room.gaveUp=mf,nil
+    g.MP_Net.sendEvent,g.wait,z.hostInRoom,z.room.begun=send,wait0,old[1],old[3]
     print("Checkpoints",count,"passed")
 end
 ]==],"@checkpoint_test","t"))()

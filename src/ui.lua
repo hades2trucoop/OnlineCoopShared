@@ -289,6 +289,14 @@ local function lobbyBody()
 		checkbox("Show their shots and effects", "ShowOtherShots")
 		checkbox("Party HUD", "ShowHud")
 
+		if MP_Report then
+			if MP_Report.job then
+				ImGui.Text("Saving the bug report...")
+			elseif ImGui.Button("Save bug report") then
+				MP_Report.save()
+			end
+			ImGui.TextWrapped(MP_Report.note or "Makes a copy of the log without your Windows user name, player names and addresses.")
+		end
 		if ImGui.CollapsingHeader("Log") then
 			for _, line in ipairs(Sync.log) do ImGui.Text(line) end
 		end
@@ -377,6 +385,7 @@ function UI.alwaysDraw()
 	pcall(Net.pump)
 	t = Net.now()
 	pcall(keepStanding, t)
+	if MP_Report and MP_Report.job then MP_Report.step() end
 
     -- This callback can run while maps are being torn down. Only queue notices.
     if Net.status~=hud.status then

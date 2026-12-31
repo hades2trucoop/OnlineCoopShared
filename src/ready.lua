@@ -23,6 +23,7 @@ import 'game/contract.lua'
 import 'game/vows.lua'
 import 'game/trials.lua'
 import 'game/sync.lua'
+import 'game/report.lua'
 import 'ui.lua'
 
 MP_Sync.installHooks()

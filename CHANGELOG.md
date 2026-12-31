@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.9.69]
+
+Update the whole party. It still connects to 0.9.40 (protocol 627), but the fixes only work between players who have 0.9.69.
+
+New
+
+- "Save bug report" in the Online Co-op menu: a copy of this game's log without your Windows user name, player names, addresses and IDs. It is saved beside LogOutput.log.
+
+Bosses
+
+- Everybody's hits count, also when one player's boss begins his next stage a moment before the others', or when one player has beaten him already.
+- Stages change together. A boss no longer adds one more attack first.
+- His helpers are the same for everyone, also when a stage ends while he calls them.
+- He starts the fight at the same moment for all, and waits only once for somebody who loads very slowly.
+- Whoever arrives late at a boss the others have beaten is through with him in moments, helpers included.
+
+Enemies
+
+- Enemies that dash while they attack follow the host's way on every screen, without being pulled back.
+- The health of enemies matches much more closely between screens. In Olympus, those already wounded when you arrive were wounded differently for each player.
+- Enemies that stand in a room from the start wake at the same moment for everyone.
+- Hits on a wave count for a player whose wave comes a little later.
+
+Friends who join fights
+
+- A hit by Heracles, Icarus, Artemis or Nemesis takes the same health off an enemy on every screen.
+- Heracles marks the same enemies for everyone, and his and Nemesis' contests have one score for the whole party.
+
+Rift of Thessaly
+
+- The ship's wheels offer the same kinds of reward on the same sides for everyone. Each player still picks their own.
+
 ## [0.9.56]
 
 Update the whole party. It still connects to 0.9.40 (protocol 627), but the fixes only work between players who have 0.9.56.

@@ -272,7 +272,7 @@ local function peer(slot)
             data=GetWeaponAIData(unit)
         end
     ]],"@fixture","t",env))()
-    for _,name in ipairs({"projectileP","projectileI","HandleSpawnerBurst","ProcessAttackSlots","ClearLootDrops","HandleHazardSpawns","HandleTrapChain","weapon","LightRanged","Hecate","Chronos","Scylla","Siren","InfestedCerberus","Polyphemus","Eris","Prometheus","TyphonTail","TyphonHead","SelectWeapon","ReachedAIStageEnd","DoAttack","AIFireWeapon","HasLastStand","CheckLastStand","PlayerLastStandHeal","AIHealthThresholdReached","GetTargetId","GetWeaponAIData","DoWeaponFire","ProcessFireProjecile","AIFireProjectile"}) do run(env,name) end
+    for _,name in ipairs({"projectileP","projectileI","HandleSpawnerBurst","ProcessAttackSlots","ClearLootDrops","TakeAmbientBattleDamage","HandleHazardSpawns","HandleTrapChain","weapon","LightRanged","Hecate","Chronos","Scylla","Siren","InfestedCerberus","Polyphemus","Eris","Prometheus","TyphonTail","TyphonHead","SelectWeapon","ReachedAIStageEnd","DoAttack","AIFireWeapon","HasLastStand","CheckLastStand","PlayerLastStandHeal","AIHealthThresholdReached","GetTargetId","GetWeaponAIData","DoWeaponFire","ProcessFireProjecile","AIFireProjectile"}) do run(env,name) end
     local more={} for name in pairs(files) do if name:sub(1,2)=="x_" then more[#more+1]=name end end
     table.sort(more)
     for _,name in ipairs(more) do run(env,name) end
@@ -310,7 +310,7 @@ for _,count in ipairs({2,3,4}) do
     local h,g=peers[1],peers[2]
     for i,p in ipairs(peers) do
         assert(p.MP_Net.count()==count)
-        p.MP_Net.sendState({x=10*i,y=0,hp=100,m="F_Combat08",fr="test",ir=true,dp=1})
+        p.MP_Net.sendState({x=10*i,y=0,hp=100,m="F_Combat08",fr="test",ir=true,dp=1,aw=i==1 or nil})
     end
     advance(12)
     for _,p in ipairs(peers) do
@@ -485,6 +485,52 @@ for _,count in ipairs({2,3,4}) do
                 assert(#p.spawned==#h.spawned,"banners differ "..i.." "..#p.spawned.." "..#h.spawned)
                 assert(p.MP_Sync.room.summonKeys[3000+#p.spawned].key==h.MP_Sync.room.summonKeys[3000+#h.spawned].key,"banner key differs")
                 p.banner.IsDead=true p.ActiveEnemies[570]=nil
+            end
+            -- his stage ends while he calls them: the host's count, whoever was cut short
+            for round=1,2 do
+                before=#h.spawned local gone,old={},{}
+                for i,p in ipairs(peers) do
+                    local id=570+round
+                    local u={Name="Chronos",ObjectId=id,IsBoss=true,MaxHealth=500,Health=500,ActivationFinished=true,WeaponName="ChronosBannerSummon"}
+                    p.pos[id]={X=1,Y=5,angle=0} p.SetupUnit(u) p.ActiveEnemies[id]=u p.banner=u gone[i]=0
+                    old[i]={p.NumAlive,p.MP_Sync.vanish,p.MP_Sync.hostInRoom}
+                    p.MP_Sync.vanish=function(v) assert(v.Name=="BattleStandardChronos") gone[i]=gone[i]+1 end p.MP_Sync.hostInRoom=function() return i>1 end
+                    local from=#p.spawned
+                    -- round 1: the host stops after one. Round 2: the guests do.
+                    p.NumAlive=function() return ((i==1)==(round==1)) and #p.spawned>from and 99 or 0 end
+                end
+                advance(12,true)
+                h.thread(h.HandleSpawnerBurst,h.banner,h.GetWeaponAIData(h.banner,"ChronosBannerSummon"))
+                for n=1,240 do advance(1,true) for _,p in ipairs(peers) do for id=3000+before+1,3000+#p.spawned do p.ActiveEnemies[id]=p.ActiveEnemies[id] or {Name="BattleStandardChronos",ObjectId=id,Health=9} end end end
+                assert(#h.spawned==before+(round==1 and 1 or 4),"host "..#h.spawned-before)
+                for i,p in ipairs(peers) do
+                    assert(#p.spawned-before-gone[i]==#h.spawned-before,"round "..round..": "..#p.spawned-before-gone[i].." banners at player "..i)
+                    if i>1 then assert(gone[i]==(round==1 and 3 or 0),"sent away "..gone[i]) end
+                    p.NumAlive,p.MP_Sync.vanish,p.MP_Sync.hostInRoom=old[i][1],old[i][2],old[i][3]
+                    p.banner.IsDead=true p.ActiveEnemies[570+round]=nil
+                    for id=3000+before+1,3000+#p.spawned do p.ActiveEnemies[id]=nil end
+                end
+                if round==1 then for _,p in ipairs(peers) do while #p.spawned>#h.spawned do table.remove(p.spawned) end end end
+            end
+        end
+        do -- Olympus: enemies wounded before anybody came, by the same lot in every game
+            for round=1,6 do local seen,side
+                for i,p in ipairs(peers) do
+                    for n=1,i*3 do p.RandomFloat(0,1) end -- every game's own dice stand somewhere else
+                    p.EncounterData=p.EncounterData or {}
+                    p.EncounterData.Vignette={Name="Vignette",RandomizeAmbientBattleDamagePerGroup={GroupNames={"Automatons","ChronosForces"},BattleDamageDataOptions={{Min=0.05,Max=0.25},{Min=0.8,Max=0.9}}}}
+                    local lots={{Min=0.05,Max=0.25},{Min=0.8,Max=0.9}}
+                    local one=(i+round)%2+1
+                    local enc={Name="Vignette",AmbientBattleDamagePerGroup={Automatons=lots[one],ChronosForces=lots[3-one]}}
+                    local u={Name="SatyrSapper",ObjectId=600+round,MaxHealth=3825,Health=3825,Groups={"ChronosForces"},Encounter=enc,ActivationFinished=true,MPReg=p.MP_Sync.room.key,MPSpawnKey="siege"..round}
+                    p.EnemyHealthDisplayAnchors=p.EnemyHealthDisplayAnchors or {} p.SetAnimationFrameTarget=p.SetAnimationFrameTarget or function() end
+                    p.Contains=p.Contains or function(t,v) for _,x in pairs(t or {}) do if x==v then return true end end return false end
+                    local hurt,old=0,p.Damage p.Damage=function(_,a) hurt=a.DamageAmount end
+                    p.TakeAmbientBattleDamage(u) p.Damage=old
+                    assert(hurt>0 and u.TakenAmbientBattleDamage,"not wounded")
+                    seen=seen or hurt side=side or enc.AmbientBattleDamagePerGroup.ChronosForces.Min
+                    assert(math.abs(seen-hurt)<0.01 and side==enc.AmbientBattleDamagePerGroup.ChronosForces.Min,"wounded by "..seen.." at the host's, "..hurt.." at player "..i)
+                end
             end
         end
         do -- zombies a spawner throws: the host's count

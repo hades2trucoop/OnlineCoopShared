@@ -9,7 +9,7 @@ files.setdefault('net/steam.lua',rd(tests/'legacy/steam.lua'))
 source = (scripts/'EnemyAILogic.lua').read_text(encoding='utf-8-sig')
 for name in ['SelectWeapon','ReachedAIStageEnd','DoAttack','AIFireWeapon','GetTargetId','DoWeaponFire','ProcessFireProjecile','AIFireProjectile','GetWeaponAIData']:
     files[name] = re.search(r'^function '+name+r'\(.*?^end\b', source, re.S|re.M).group()
-for script,names in [('EnemyAILogic',['HandleSpawnerBurst','ProcessAttackSlots','ClearLootDrops']),('EncounterLogic',['HandleHazardSpawns','HandleTrapChain'])]:
+for script,names in [('EnemyAILogic',['HandleSpawnerBurst','ProcessAttackSlots','ClearLootDrops','TakeAmbientBattleDamage']),('EncounterLogic',['HandleHazardSpawns','HandleTrapChain'])]:
     src=(scripts/(script+'.lua')).read_text(encoding='utf-8-sig')
     for name in names:
         files[name]=re.search(r'^function '+name+r'\(.*?^end\b',src,re.S|re.M).group()

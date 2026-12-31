@@ -443,8 +443,104 @@ for _,count in ipairs({2,3,4}) do
         assert(b.Health==50 and drawn>0,"the bar was left where it stood "..b.Health.." "..drawn)
         h.UpdateHealthBar=old h.AIHealthThresholdReached=reached h.ActiveEnemies[590]=nil table.remove(h.MP_Sync.room.units)
     end
+    -- The local threshold may interrupt one wait only for an attack to start another.
+    do local old={h.SetThreadWait,h.notifyExistingWaiters,h.killTaggedThreads,h.Halt}
+        local calls=0
+        h.SetThreadWait=function(k) if k=="lateChronos" then calls=calls+1 end end
+        h.notifyExistingWaiters=function() end h.killTaggedThreads=function() end h.Halt=function() end
+        local b={Name="Chronos",IsBoss=true,ObjectId=594,Health=7999,MaxHealth=16000,AIEndHealthThreshold=0.5,AIStageActive=5,CurrentPhase=2,ActivationFinished=true,MPReg=h.MP_Sync.room.key,AIThreadName="lateChronos",SkipTransitionInvulnerability=true}
+        h.AIHealthThresholdReached(b)
+        run(0.35)
+        assert(calls>1,"local stage stalled after the first wake: "..calls)
+        b.InTransition=true local at=calls run(0.35)
+        assert(calls==at,"wake continued into transition")
+        h.SetThreadWait,h.notifyExistingWaiters,h.killTaggedThreads,h.Halt=table.unpack(old,1,4)
+    end
+    -- an ordinary enemy that missed a hit here: evened out, but never for hits that are still on their way
+    do local S=h.MP_Sync local rk=S.room.key
+        local u={Name="Swab",ObjectId=593,Health=2287,MaxHealth=2575,ActivationFinished=true,MPReg=rk,MPSpawnKey="swab#1"}
+        h.ActiveEnemies[593]=u h.pos=h.pos or {} table.insert(S.room.units,u) S.room.byKey["swab#1"]=u
+        local function strike(a,left) peers[2].net.sendEvent({e="dmg",rk=rk,l="2.970",n="Swab",sk="swab#1",a=a,mh=2575,h=left}) run(0.65) end
+        strike(72,1999) strike(72,1927) assert(u.Health==2143,"evened out too soon "..u.Health)
+        strike(72,1855) strike(72,1783) assert(u.Health==1783,"still "..u.Health.." here and 1783 there")
+        strike(72,1500) strike(72,1639) strike(72,1300) strike(72,1495) assert(u.Health==1495,"took a hit twice that was on its way "..u.Health)
+        strike(72,1600) assert(u.Health==1423,"went up")
+        h.ActiveEnemies[593]=nil table.remove(S.room.units) S.room.byKey["swab#1"]=nil S.room.byLid["2.970"]=nil
+    end
+    -- a wave that comes later here: what the friends' hits did to it before counts, armor included
+    do local S=h.MP_Sync local rk=S.room.key S.room.done["cage2/G#2.6"]=nil
+        local function early(a,left) peers[2].net.sendEvent({e="dmg",rk=rk,l="2.971",n="Sapper",sk="cage2/G#2.6",w=true,a=a,mh=3825,h=left}) run(0.3) end
+        early(150) early(3000,675)
+        local u={Name="Sapper",ObjectId=594,Health=3825,MaxHealth=3825,MPReg=rk,MPWave=true,MPSpawnKey="cage2/G#2.6"}
+        h.ActiveEnemies[594]=u table.insert(S.room.units,u) S.room.byKey["cage2/G#2.6"]=u run(0.3)
+        assert(u.Health==3825,"hurt while he still arrives") u.ActivationFinished=true run(0.3)
+        assert(math.abs(u.Health-675)<=1,"unhurt although hit before he came: "..u.Health) assert(not S.room.keptHits)
+        h.ActiveEnemies[594]=nil table.remove(S.room.units) S.room.byKey["cage2/G#2.6"]=nil S.room.byLid["2.971"]=nil
+    end
+    -- a helper's hit that missed on another screen is made up for there, and one that only lands late counts once
+    do local us={}
+        for i,p in ipairs(peers) do local r=p.MP_Sync.room
+            local u={Name="Stickler",ObjectId=595,Health=1200,MaxHealth=1200,ActivationFinished=true,MPReg=r.key,MPSpawnKey="aid#1"} us[i]=u
+            p.ActiveEnemies[595]=u table.insert(r.units,u) r.byKey["aid#1"]=u end
+        local her={AttackerTable={Name="NPC_Heracles_01"}}
+        local function lands(i,a) local u=us[i] local was=u.Health u.Health=was-a peers[i].MP_Combat.aided(u,her,was,0) end
+        lands(1,300) lands(2,300) run(0.4) for i=3,#peers do assert(math.abs(us[i].Health-1200)<1,"made up for too soon") end
+        run(2) for i=1,#peers do assert(math.abs(us[i].Health-900)<1,"helper's hit "..i.." "..us[i].Health) end
+        run(3) lands(#peers,300) run(2) for i=1,#peers do assert(math.abs(us[i].Health-600)<1,"a guest's helper "..i.." "..us[i].Health) end
+        lands(1,300) run(2) for i=1,#peers do assert(math.abs(us[i].Health-600)<1,"the late hit counted twice "..i.." "..us[i].Health) end
+        run(3) lands(1,100) run(2) for i=1,#peers do assert(math.abs(us[i].Health-500)<1,"a later hit was forgiven "..i.." "..us[i].Health) end
+        local u=us[1] peers[1].MP_Combat.aided(u,{AttackerTable={Name="Swab"}},u.Health+50,0) run(1) assert(math.abs(us[2].Health-500)<1,"not a helper")
+        for _,p in ipairs(peers) do local r=p.MP_Sync.room p.ActiveEnemies[595]=nil table.remove(r.units) r.byKey["aid#1"]=nil end
+    end
+    -- Nemesis' and Heracles' contests: the host keeps the score, whoever's copy beat whom
+    do local f={"PlayerKills","NemesisKills","NemesisId",true} local es,keep={},{}
+        for i,p in ipairs(peers) do local c=p.CurrentRun.CurrentRoom keep[i]={c.ActiveEncounters,p.EncounterData,p.UpdateObjective,p._worldTime}
+            es[i]={Name="NemesisCombatG",PlayerKills=0,NemesisKills=0,NemesisId=596} c.ActiveEncounters={es[i]}
+            p.EncounterData={NemesisCombatG={RequiredKillFunctionName="TrackNemesisChallengeProgress"}} p.UpdateObjective=function() end p._worldTime=100
+            p.ActiveEnemies[596]={Name="NPC_Nemesis_01",ObjectId=596} end
+        local function beaten(i,u,killer) local p=peers[i]
+            p.MP_Patterns.score(function(e,_,k) if k and k.ObjectId==e.NemesisId then e.NemesisKills=e.NemesisKills+1 else e.PlayerKills=e.PlayerKills+1 end end,f,es[i],u,killer) end
+        local function all(a,b,w) for i=1,#peers do assert(es[i].PlayerKills==a and es[i].NemesisKills==b,w.." "..i..": "..es[i].PlayerKills.."/"..es[i].NemesisKills) end end
+        local nem={AttackerTable={Name="NPC_Nemesis_01"}}
+        assert(h.MP_Patterns.killedBy({},nem)=="c" and h.MP_Patterns.killedBy({},{AttackerTable={Name="Swab"}})=="n" and h.MP_Patterns.killedBy({TimeOfLastPlayerDamage=98},{})==nil)
+        beaten(1,{},peers[1].ActiveEnemies[596]) for i=2,#peers do beaten(i,{}) end run(0.5) all(0,1,"Nemesis' own")
+        beaten(2,{},peers[2].ActiveEnemies[596]) run(0.3) beaten(1,{MPKillBy="c"}) for i=3,#peers do beaten(i,{MPKillBy="c"}) end run(0.5) all(0,2,"a friend's Nemesis")
+        beaten(1,{}) run(0.5) for i=2,#peers do assert(es[i].PlayerKills==1,"the host's word") beaten(i,{}) end all(1,2,"counted twice")
+        beaten(1,{MPKillBy="n"}) for i=2,#peers do beaten(i,{MPKillBy="n"}) end run(0.5) all(1,2,"nobody's")
+        for i,p in ipairs(peers) do p.CurrentRun.CurrentRoom.Encounters={es[i]} p.CurrentRun.CurrentRoom.ActiveEncounters={} end
+        for i=2,#peers do beaten(i,{},p) end beaten(1,{},peers[1].ActiveEnemies[596]) run(0.5) all(1,3,"the last one of the fight")
+        for i,p in ipairs(peers) do local c=p.CurrentRun.CurrentRoom c.ActiveEncounters,p.EncounterData,p.UpdateObjective,p._worldTime=table.unpack(keep[i],1,4) c.Encounters=nil p.ActiveEnemies[596]=nil p.MP_Sync.room.scores=nil end
+    end
+    -- enemies that stand in the room from the start wake when the host's do
+    do local g=peers[2] local W=g.MP_Sync local u={Name="SatyrSapper"} local old=W.remote[1]
+        local function host(t) W.remote[1]={ir=true,fr=W.own.runTag(),dp=W.own.depth(),m=W.own.currentMap(),t=g.MP_Net.now()} for k,v in pairs(t) do W.remote[1][k]=v end end
+        host({}) assert(W.asleep(u),"a guest's enemies woke before the host's")
+        host({aw=true}) assert(not W.asleep(u),"slept on although the host's are up")
+        host({dp=W.own.depth()-1,m="elsewhere"}) assert(W.asleep(u),"woke while the host was still on his way")
+        host({dp=W.own.depth()+1,m="elsewhere"}) assert(not W.asleep(u),"slept for a host who has gone on")
+        host({t=g.MP_Net.now()-9}) assert(not W.asleep(u),"slept for a silent host")
+        assert(not W.asleep({Name="Hecate",IsBoss=true})) W.remote[1]=old
+        local r=h.MP_Sync.room local up,from=r.up,r.upFrom r.up,r.upFrom=nil,nil r.ref=h.CurrentRun.CurrentRoom
+        local all=h.MP_Sync.everyoneOpen h.MP_Sync.everyoneOpen=function() return false end assert(not h.MP_Sync.areUp())
+        h.MP_Sync.everyoneOpen=function() return true end assert(h.MP_Sync.areUp()) h.MP_Sync.everyoneOpen=function() return false end assert(h.MP_Sync.areUp(),"fell asleep again")
+        h.MP_Sync.everyoneOpen=all r.up,r.upFrom=up,from
+    end
+    -- the ship's wheel: the host's small bones where this player's run has the big ones. Same kind, same side
+    do local g=peers[2] local W=g.MP_Sync local run,cur=g.CurrentRun,g.CurrentRun.CurrentRoom
+        local keep={g.IsRoomRewardEligible,g.GetRewardStoreData,run.RewardStores,W.wheels,cur.Reward,cur.ForceLootName,cur.RewardOverrides,run.RewardPriorities}
+        g.IsRoomRewardEligible=function(_,_,r) return not (r.Name=="MetaCurrencyDrop" or r.Name=="MetaCardPointsCommonDrop" or r.Name=="WeaponUpgrade") end
+        local function store() return {{Name="MetaCardPointsCommonBigDrop"},{Name="GiftDrop"},{Name="MetaCurrencyBigDrop"},{Name="MetaCurrencyDrop"}} end
+        g.GetRewardStoreData=function() return store() end run.RewardStores={MetaProgress=store()} run.RewardPriorities={}
+        W.wheels={room=cur,chosen=0,msg={n=2,k1="MetaCurrencyDrop",k2="MetaCardPointsCommonDrop",st="MetaProgress"}}
+        local a,b=W.wheelReward(run,cur,"MetaProgress",{}),W.wheelReward(run,cur,"MetaProgress",{})
+        assert(a=="MetaCurrencyBigDrop" and b=="MetaCardPointsCommonBigDrop","the wheel offers "..tostring(a).." and "..tostring(b)) assert(cur.Reward.Name==b)
+        W.wheels={room=cur,chosen=0,msg={n=2,k1="GiftDrop",k2="WeaponUpgrade",st="MetaProgress"}}
+        assert(W.wheelReward(run,cur,"MetaProgress",{})=="GiftDrop") assert(W.wheelReward(run,cur,"MetaProgress",{})==nil,"a kind this run can't have")
+        g.IsRoomRewardEligible,g.GetRewardStoreData,run.RewardStores,W.wheels,cur.Reward,cur.ForceLootName,cur.RewardOverrides,run.RewardPriorities=table.unpack(keep,1,8)
+    end
     -- Eris has 40000 health: a point above the border isn't past it, whoever is left behind follows, and a beaten boss goes down for all
     do local g=peers[2] local S=h.MP_Sync local rk=S.room.key local ended,fell={},{}
+        local clear,crowd=S.clearHelpers,S.room.units S.clearHelpers=function() end -- (the enemies of the tests below stay)
         local old={} for i,p in ipairs({h,g}) do
             old[i]={p.AIHealthThresholdReached,p.Damage,p.UpdateHealthBar}
             p.UpdateHealthBar=function() end
@@ -459,8 +555,61 @@ for _,count in ipairs({2,3,4}) do
         late() run(1.5) late() run(0.2) assert(not ended[1],"no time for the usual word") run(2) late() run(0.3) assert(ended[1]==1,"the host stayed behind")
         h.eris.AIStageActive,h.eris.AIEndHealthThreshold,h.eris.SharedThreshold=1,0.68,nil ended[1]=0
         h.thread(function() S.catchUp(S.room,h.eris) end) run(4) assert(ended[1]==2 and fell[1],"the host had to finish her alone "..ended[1])
+        -- a boss of two lives, beaten by one friend: the hits of the others still count here,
+        -- and catching up goes on through his second life
+        h.eris.IsDead,h.eris.Health,h.eris.Phases,h.eris.CurrentPhase,h.eris.AIStageActive,h.eris.AIEndHealthThreshold=nil,30000,2,1,3,0
+        h.eris.SharedThreshold,h.eris.MPCatching,h.eris.MPFinishing,h.eris.MPLid=nil,nil,nil,nil S.room.byLid["2.960"]=h.eris S.room.done["2.960"]=nil fell[1]=nil
+        local lives=0 h.Damage=function(u) if u.CurrentPhase==1 then lives=1 u.CurrentPhase,u.AIStageActive,u.Health=2,3,20000 else fell[1]=true u.Health=0 u.IsDead=true end end
+        g.MP_Net.sendEvent({e="kill",rk=rk,l="2.960",n="Eris"}) run(0.1)
+        assert(S.room.done["2.960"] and h.eris.MPBeatenBy and h.eris.MPBeatenBy[2],"who beat her isn't known")
+        run(6) assert(lives==1 and fell[1],"stayed in the second life")
+        h.eris.IsDead,h.eris.Health,h.eris.AIEndHealthThreshold=nil,15000,0
+        if count>2 then peers[3].MP_Net.sendEvent({e="dmg",rk=rk,l="2.960",n="Eris",a=1000,mh=40000}) run(0.3) assert(h.eris.Health==14000,"a third player's hit was thrown away "..h.eris.Health) end
+        S.room.byLid["2.960"]=nil S.room.done["2.960"]=nil
+        -- beaten while this player was still loading: the word comes before the boss is made here
+        local units,data,all=S.room.units,h.EnemyData.Eris,h.ActiveEnemies[592] S.room.units={} h.ActiveEnemies[592]=nil S.room.combatUnits["Eris:1"]=nil h.EnemyData.Eris=data or {Name="Eris",IsBoss=true}
+        g.MP_Net.sendEvent({e="kill",rk=rk,l="2.961",n="Eris"}) run(1)
+        h.eris.Health,h.eris.CurrentPhase,h.eris.AIStageActive,h.eris.AIEndHealthThreshold,h.eris.ActivationFinished=40000,2,3,0,nil
+        h.eris.MPCatching,h.eris.MPFinishing,h.eris.MPLid,h.eris.MPBeatenBy,fell[1]=nil,nil,nil,nil,nil
+        h.ActiveEnemies[592]=h.eris S.room.units=units S.room.combatUnits["Eris:1"]=h.eris
+        run(1) assert(not fell[1] and h.eris.Health==40000,"beaten before he was ready")
+        h.eris.ActivationFinished=true run(4)
+        assert(fell[1],"a boss beaten while this player was loading had to be fought alone "..h.eris.Health)
+        assert(h.eris.MPBeatenBy[2] and not S.room.bossKills) h.EnemyData.Eris=data
+        S.room.byLid["2.961"]=nil S.room.done["2.961"]=nil
+        -- his helpers go with a beaten boss: whoever came in late had to kill all of them alone
+        do S.clearHelpers=clear local all=S.room.units S.room.units={h.eris} local gone,van={},S.vanish S.vanish=function(u) gone[#gone+1]=u.Name u.MPRemoteKill=true u.IsDead=true h.eris.InvulnerableFlags=nil end
+            local add={Name="LightRanged",ObjectId=595,Health=175,MaxHealth=175,ActivationFinished=true,MPReg=rk} h.ActiveEnemies[595]=add table.insert(S.room.units,add)
+            h.eris.IsDead,h.eris.Health,h.eris.CurrentPhase,h.eris.AIStageActive,h.eris.AIEndHealthThreshold,h.eris.InvulnerableFlags=nil,40000,2,3,0,{Hiding=true}
+            h.eris.MPCatching,h.eris.MPFinishing,h.eris.MPLid,h.eris.MPBeatenBy,fell[1]=nil,nil,nil,nil,nil S.room.byLid["2.962"]=h.eris
+            g.MP_Net.sendEvent({e="kill",rk=rk,l="2.962",n="Eris"}) run(4)
+            assert(#gone==1 and gone[1]=="LightRanged","helpers left standing "..#gone) assert(fell[1],"never came out of hiding")
+            S.vanish=van h.ActiveEnemies[595]=nil S.room.units=all S.clearHelpers=function() end
+            S.room.byLid["2.962"]=nil S.room.done["2.962"]=nil
+        end
+        S.clearHelpers=clear
         for i,p in ipairs({h,g}) do p.AIHealthThresholdReached,p.Damage,p.UpdateHealthBar=table.unpack(old[i],1,3) p.ActiveEnemies[592]=nil p.MP_Sync.room.combatUnits["Eris:1"]=nil
             for k=#p.MP_Sync.room.units,1,-1 do if p.MP_Sync.room.units[k]==p.eris then table.remove(p.MP_Sync.room.units,k) end end end
+    end
+    -- a friend is a stage ahead: what he hits there counts here once this copy is there too, and only once
+    do local rk=h.MP_Sync.room.key local ub=h.UpdateHealthBar h.UpdateHealthBar=function() end
+        local b={Name="Hecate",IsBoss=true,ObjectId=593,Health=600,MaxHealth=1000,AIEndHealthThreshold=0.5,AIStageActive=1,CurrentPhase=1,ActivationFinished=true,CombatKey="Hecate:1",MPReg=rk}
+        h.ActiveEnemies[593]=b table.insert(h.MP_Sync.room.units,b) h.MP_Sync.room.byLid["2.950"]=b
+        local function strike(a,bs) peers[2].net.sendEvent({e="dmg",rk=rk,l="2.950",n="Hecate",a=a,mh=1000,bs=bs}) run(0.5) end
+        strike(20,"1/1/0.5") assert(b.Health==580,"an ordinary hit "..b.Health)
+        b.InTransition=true strike(30,"1/2/0") assert(b.Health==580,"hit in the middle of the scene")
+        b.AIStageActive,b.AIEndHealthThreshold=2,0 run(0.5) assert(b.Health==580)
+        b.InvulnerableFlags={Scene=true} b.InTransition=nil run(0.5) strike(10,"1/2/0") assert(b.Health==580,"hit while untouchable")
+        b.InvulnerableFlags=nil run(0.5) assert(b.Health==540,"the friend's hits were lost "..b.Health)
+        run(1) assert(b.Health==540,"counted twice") strike(5,"1/2/0") assert(b.Health==535)
+        strike(90,"1/1/0.5") assert(b.Health==535,"a late hit crossed a completed health gate: "..b.Health)
+        assert(not h.MP_Sync.room.heldHits,"obsolete hit queued")
+        strike(5,"1/2/0") assert(b.Health==530,"current hit after late packet")
+        b.Health=450
+        strike(90,"1/1/0.5") assert(b.Health==450,"previous phase damaged next health bar")
+        b.InTransition=true strike(50,"1/3/0") b.IsDead=true run(0.5) assert(not h.MP_Sync.room.heldHits,"kept for a dead one")
+        h.UpdateHealthBar=ub h.ActiveEnemies[593]=nil h.MP_Sync.room.byLid["2.950"]=nil
+        for k=#h.MP_Sync.room.units,1,-1 do if h.MP_Sync.room.units[k]==b then table.remove(h.MP_Sync.room.units,k) end end
     end
     -- hit shields: a friend's hit takes one off here too, and no health goes with it
     local function shot(m) m.e,m.rk,m.l,m.n,m.mh,m.x,m.y,m.o="dmg",h.MP_Sync.room.key,"2.899","Post",100,90000,90000,502 peers[2].net.sendEvent(m) run(0.6) end

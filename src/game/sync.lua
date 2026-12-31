@@ -1546,17 +1546,28 @@ function Sync.wheelReward(run, room, storeName, chosen, args)
 	local deck = type(run.RewardStores) == "table" and run.RewardStores[storeName]
 	if type(kind) ~= "string" or type(deck) ~= "table" then return nil end
 	local entry = nil
-	for i, reward in ipairs(deck) do
-		if type(reward) == "table" and reward.Name == kind then
-			if kind == "Boon" or IsRoomRewardEligible(run, room, reward, chosen, args or {}) then
+	-- Whether bones and ashes come small or big hangs on each player's own run. The
+	-- other size of the host's kind goes on the same side: rolled here, the two
+	-- wheels showed something else on every screen, or changed places.
+	local host = kind
+	local other = kind:find("BigDrop$") and kind:gsub("BigDrop$", "Drop") or (kind:gsub("Drop$", "BigDrop"))
+	for _, name in ipairs(other ~= kind and { kind, other } or { kind }) do
+		for i, reward in ipairs(deck) do
+			if type(reward) == "table" and reward.Name == name
+				and (name == "Boon" or IsRoomRewardEligible(run, room, reward, chosen, args or {})) then
 				entry = table.remove(deck, i)
 				break
 			end
 		end
-	end
-	if entry == nil then
-		local fresh = storeEntry(storeName, kind)
-		if fresh and (kind == "Boon" or IsRoomRewardEligible(run, room, fresh, chosen, args or {})) then entry = deepCopy(fresh) end
+		if entry == nil then
+			local fresh = storeEntry(storeName, name)
+			if fresh and (name == "Boon" or IsRoomRewardEligible(run, room, fresh, chosen, args or {})) then entry = deepCopy(fresh) end
+		end
+		if entry then
+			kind = name
+			if name ~= host then logLine(("Wheel %d: %s, like %s's %s"):format(w.chosen, name, playerName(1), host)) end
+			break
+		end
 	end
 	if entry == nil then
 		logLine(("Wheel %d rolls its own: %s's %s isn't open to this run"):format(w.chosen, playerName(1), kind))
@@ -2161,8 +2172,14 @@ local function queueDamage(room, unit, amount, shields, echo)
 	local fresh = not unit.MPLid
 	local lid = lidOf(room, unit)
 	local p = Sync.outDmg[lid]
+	local stage = unit.IsBoss and MP_Combat.stageKey and MP_Combat.stageKey(unit) or nil
+	if p and p.bs ~= stage then
+		-- what is waiting was struck in the stage before
+		flushDamage(true)
+		p = Sync.outDmg[lid]
+	end
 	if not p then
-		p = { unit = unit, room = room, a = 0 }
+		p = { unit = unit, room = room, a = 0, bs = stage }
 		Sync.outDmg[lid] = p
 	end
 	p.a = p.a + amount
@@ -2174,6 +2191,11 @@ local function queueDamage(room, unit, amount, shields, echo)
 end
 
 local lastFlush = 0
+-- What is left of an ordinary enemy, for the others to compare (Sync.compareLeft).
+function Sync.plainHealth(u)
+	if u.IsBoss or (tonumber(u.HealthBuffer) or 0) > 0 or (tonumber(u.HitShields) or 0) > 0 or type(u.Health) ~= "number" or u.Health <= 0 then return nil end
+	return math.floor(u.Health + 0.5)
+end
 flushDamage = function(force)
 	-- while reconnecting, hits add up here and go out once back in the lobby
 	if not Net.isActive() then return end
@@ -2191,7 +2213,7 @@ flushDamage = function(force)
 			local spark = u.MPSpark or not force and "-" or nil
 			local at = spark and spark ~= "-" and u.MPSparkAt or {}
 			u.MPSpark, u.MPSparkAt = nil, nil
-			send(withKnew({ e = "dmg", rk = p.room.key, l = lid, n = u.Name, a = p.a, ps = p.ps, mh = tonumber(u.MaxHealth), x = x, y = y,
+			send(withKnew({ e = "dmg", rk = p.room.key, l = lid, n = u.Name, h = Sync.plainHealth(u), a = p.a, ps = p.ps, bs = p.bs, mh = tonumber(u.MaxHealth), x = x, y = y,
 				sh = (p.sh or 0) > 0 and p.sh or nil, hs = (tonumber(u.HitShields) or 0) > 0 and u.HitShields or nil,
 				w = isWave(u) or nil, sk = u.MPSpawnKey, ck = eyeKey(u), fx = spark, ix = at[1], iy = at[2], iz = at[3] }, u))
 			p.room.stats.hitsOut = p.room.stats.hitsOut + 1
@@ -2199,7 +2221,7 @@ flushDamage = function(force)
 	end
 end
 
-local function sendKill(room, unit, others)
+local function sendKill(room, unit, others, by)
 	if unit.MPKillSent then return end
 	if unit.MPLid and Sync.outDmg[unit.MPLid] then flushDamage(true) end
     unit.MPKillSent = true
@@ -2210,7 +2232,7 @@ local function sendKill(room, unit, others)
 	local x, y = unitPos(unit)
 	-- Only a keyed wave kill can wait for an exact spawn.
 	send(withKnew({ e = "kill", rk = room.key, l = lid, n = unit.Name, x = x, y = y, w = isWave(unit) or nil,
-		sk = unit.MPSpawnKey, ck = eyeKey(unit) }, unit))
+		sk = unit.MPSpawnKey, ck = eyeKey(unit), kb = by }, unit))
 	room.stats.killsOut = room.stats.killsOut + 1
 end
 
@@ -2293,6 +2315,7 @@ local function damageWrap(base, victim, triggerArgs, ...)
 	triggerArgs.MPOuter = nil
 	guard("shareDamage", Sync.afterLocalDamage, victim, byParty, hp, armor, shields, MP_Effects.isEcho(triggerArgs))
 	guard("countDamage", MP_Stats.dealt, victim, byParty, hp, armor)
+	if not byParty then guard("aided", MP_Combat.aided, victim, triggerArgs, hp, armor) end
 	return table.unpack(res, 1, res.n)
 end
 
@@ -2324,7 +2347,7 @@ function Sync.beforeLocalKill(victim, triggerArgs)
 	-- (The same for what an enemy brings along, like a mud man's eye: spawned here,
 	-- not a part of the room's map.)
 	elseif not victim.IsBoss and (victim.MPSpawnKey or victim.CombatKey and not victim.MPTrap and type(victim.ObjectId) == "number" and victim.ObjectId >= 1000000) then
-		sendKill(room, victim, true)
+		sendKill(room, victim, true, MP_Patterns.killedBy(victim, triggerArgs))
 	end
 end
 
@@ -2551,7 +2574,32 @@ local function invulnerable(unit)
 		or (type(unit.PersistentInvulnerableFlags) == "table" and next(unit.PersistentInvulnerableFlags) ~= nil)
 end
 
+-- A boss doesn't change stage in the same moment everywhere. Whoever was through
+-- with it first and struck him again struck in vain for the others, whose copy
+-- still played the scene, until the two-second comparison (Sync.healthWatch)
+-- made up for it. Such a hit waits until he can be hurt here as well.
+Sync.HOLD_HIT = 8
+function Sync.holdHit(room, unit, msg, from)
+	if not unit.IsBoss or not msg.bs or not from or msg.held or not alive(unit) or type(unit.Health) ~= "number" or not MP_Combat.stageKey then return false end
+	local k = MP_Combat.stageKey(unit)
+	unit.MPStages = unit.MPStages or {}
+	unit.MPStages[k] = true
+	if k == msg.bs then
+		if not invulnerable(unit) and not unit.InTransition then return false end
+	elseif unit.MPStages[msg.bs] then
+		-- Returning false applies the hit immediately against the new stage.
+		-- This stage already ended here, so consume the late packet instead.
+		return true
+	end
+	local q = room.heldHits or {}
+	room.heldHits = q
+	if #q >= 200 then return true end -- never spill future damage into this stage
+	msg.held = true
+	q[#q + 1] = { unit = unit, msg = msg, from = from, t = now() }
+	return true
+end
 local function applyRemoteDamage(room, unit, msg, from)
+	if Sync.holdHit(room, unit, msg, from) then return end
 	-- (one still on its way in here is up already where it was hit)
 	if not alive(unit) or type(unit.Health) ~= "number" or invulnerable(unit) and (unit.IsBoss or unit.ActivationFinished) then return end
 	-- the same share of its health, in case vows or party size differ between worlds
@@ -2594,8 +2642,54 @@ local function applyRemoteDamage(room, unit, msg, from)
 	Sync.applyingRemote = false
 	guard("struck", MP_Combat.struck, unit, protected, msg.fx, msg.ix, msg.iy, msg.iz)
 	Sync.refreshGroup(unit)
+	if from then guard("compareLeft", Sync.compareLeft, unit, msg, from) end
 	-- (what a curse dealt itself, msg.ps, sets off no other)
 	if from then guard("fedBy", MP_Effects.fedBy, unit, from, amount * math.max(0, 1 - (tonumber(msg.ps) or 0) / math.max(tonumber(msg.a) or 0, 0.001))) end
+end
+
+-- A hit that never counted here (the enemy couldn't be hurt in that moment, say)
+-- left it with more health than on the friend's screen, for the whole fight. Every
+-- shared hit says what is left there. Others' hits may still be on their way, so
+-- only what was missing all the time, for more than a second, is taken off.
+function Sync.compareLeft(u, m, from)
+	local mine, theirs = Sync.plainHealth(u), tonumber(m.h)
+	local mh, size = tonumber(u.MaxHealth), tonumber(m.mh)
+	u.MPLeft = u.MPLeft or {}
+	local seen = u.MPLeft[from]
+	if not mine or not theirs or theirs < 0 or not mh or not size or size <= 0 or not u.ActivationFinished or invulnerable(u) then u.MPLeft[from] = nil return end
+	local gap = mine - theirs * mh / size
+	if gap <= math.max(2, mh * 0.005) then u.MPLeft[from] = nil return end
+	if not seen or now() - seen.last > 6 then u.MPLeft[from] = { at = now(), last = now(), gap = gap, n = 1 } return end
+	seen.gap, seen.last, seen.n = math.min(seen.gap, gap), now(), seen.n + 1
+	if seen.n < 3 or now() - seen.at < 1.2 then return end
+	u.MPLeft = nil
+	local to = math.max(remoteFloor(u), math.floor(mine - seen.gap + 0.5))
+	if to >= mine then return end
+	logLine(("%s had %d health here, %d at %s's: evened out"):format(tostring(u.Name), mine, math.floor(mine - seen.gap + 0.5), playerName(from)))
+	u.Health = to
+	Sync.redrawHealth(u)
+end
+
+Sync.applyHit = applyRemoteDamage
+function Sync.tickHeld()
+	local room = Sync.room
+	local q = room.heldHits
+	if not q or #q == 0 or not inRun() then return end
+	local left, sum = {}, {}
+	for _, h in ipairs(q) do
+		local u = h.unit
+		if alive(u) and now() - h.t < Sync.HOLD_HIT then
+			local k = MP_Combat.stageKey(u)
+			u.MPStages = u.MPStages or {}
+			u.MPStages[k] = true
+			if k == h.msg.bs and not invulnerable(u) and not u.InTransition then
+				sum[u] = (sum[u] or 0) + 1
+				applyRemoteDamage(room, u, h.msg, h.from)
+			elseif k == h.msg.bs or not u.MPStages[h.msg.bs] then left[#left + 1] = h end
+		end
+	end
+	room.heldHits = #left > 0 and left or nil
+	for u, n in pairs(sum) do logLine(("%d hit(s) on %s from before its stage began here"):format(n, tostring(u.Name))) end
 end
 
 local function killWhenReady(unit, room, args)
@@ -2637,8 +2731,10 @@ end
 -- This holds for a fallen player too. They can't hit him themselves, so Typhon
 -- fought on for them for 26 seconds, and Chronos never left his first phase.
 function Sync.finishSoon(room, unit)
-	local deadline, phase = now() + 30, unit.CurrentPhase
+	local deadline, phase, stage = now() + 30, unit.CurrentPhase, unit.AIStageActive
 	while Sync.room == room and alive(unit) and unit.CurrentPhase == phase and now() < deadline and cfg().ShareBossPhases do
+		if unit.MPBeatenBy then Sync.clearHelpers(room, unit) end
+		if unit.AIStageActive ~= stage then deadline, stage = now() + 30, unit.AIStageActive end
 		if remoteFloor(unit) == 1 then
 			if type(unit.Health) == "number" and unit.Health > 1 and not unit.InTransition and not invulnerable(unit) then unit.Health = 1 Sync.redrawHealth(unit) end
 			if type(unit.Health) == "number" and unit.Health <= 0 then break end
@@ -2663,6 +2759,25 @@ function Sync.receiveFell(from, m)
 	end
 end
 
+-- Beaten by the friends already: his helpers go with him. Hecate hides until hers
+-- are dead, and whoever came in late had to kill all of them alone.
+function Sync.clearHelpers(room, boss)
+	for _, u in ipairs(room.units) do
+		if u ~= boss and not u.IsBoss and not u.IsAlly and not u.Charmed and not u.MPRemoteKill and u.ActivationFinished
+			and alive(u) and ActiveEnemies[u.ObjectId] == u then
+			if u.MPLid then room.done[u.MPLid] = true end
+			Sync.vanish(u)
+		end
+	end
+end
+
+-- Who is through with this boss: nobody waits for them at his next stages.
+function Sync.beatenBy(unit, from)
+	if not unit.IsBoss or type(from) ~= "number" then return end
+	unit.MPBeatenBy = unit.MPBeatenBy or {}
+	unit.MPBeatenBy[from] = true
+end
+
 remoteKill = function(room, unit)
 	if not alive(unit) then return end
 	-- back in the Crossroads already: Kill counts it in a room that keeps no count
@@ -2677,10 +2792,11 @@ remoteKill = function(room, unit)
 			Sync.redrawHealth(unit)
 			Sync.refreshGroup(unit)
 		end
-		if floor == 1 and unit.MPReg == room.key and not unit.MPFinishing then
+		local lives = unit.Phases and (unit.CurrentPhase or 1) < unit.Phases
+		if floor == 1 and not lives and unit.MPReg == room.key and not unit.MPFinishing then
 			unit.MPFinishing = true
 			thread(Sync.finishSoon, room, unit)
-		elseif floor > 1 and unit.MPReg == room.key and not unit.AIEndGroupHealthThreshold and not unit.MPCatching and cfg().ShareBossPhases then
+		elseif (floor > 1 or lives) and unit.MPReg == room.key and not unit.AIEndGroupHealthThreshold and not unit.MPCatching and cfg().ShareBossPhases then
 			unit.MPCatching = true
 			thread(Sync.catchUp, room, unit)
 		end
@@ -2853,7 +2969,16 @@ applyEnemyMsg = function(from, msg, replay)
     local lid = msg.l
     if type(lid) ~= "string" then return end
 	noteHeard(lid)
-	if room.done[lid] then return end
+	if room.done[lid] then
+		-- One friend has beaten him, this copy hasn't yet. The hits of everybody else
+		-- still count here: they were thrown away with his name on the list of the dead.
+		local boss = room.byLid[lid]
+		if boss and boss.IsBoss and boss.Name == msg.n and alive(boss) then
+			if msg.e == "dmg" then applyRemoteDamage(room, boss, msg, from)
+			else Sync.beatenBy(boss, from) end
+		end
+		return
+	end
 	local unit = room.byLid[lid]
     if unit and (unit.Name~=msg.n or (msg.sk and unit.MPSpawnKey~=msg.sk)) then
         mismatch(room,msg.sk or lid)
@@ -2901,6 +3026,8 @@ applyEnemyMsg = function(from, msg, replay)
 	if msg.e == "dmg" then
 		if unit then
 			applyRemoteDamage(room, unit, msg, from)
+		elseif Sync.keepHit(room, msg, why) then
+			return
 		elseif not replay then
 			ignore(room, why == "early" and "not spawned here yet" or ("no unpaired " .. tostring(msg.n) .. " alive here"), msg, from)
 		end
@@ -2908,16 +3035,92 @@ applyEnemyMsg = function(from, msg, replay)
 	end
 	room.done[lid] = true
 	if unit then
+		Sync.beatenBy(unit, from)
+		unit.MPKillBy = msg.kb
 		remoteKill(room, unit)
 	elseif msg.w and msg.sk and not encounterDone(room) then
 		-- not spawned here yet: the next one of its kind dies when it spawns
 		room.credits[#room.credits + 1] = {
-			l = lid, n = msg.n, x = tonumber(msg.x), y = tonumber(msg.y), t = now(), from = from, sk = msg.sk,
+			l = lid, n = msg.n, x = tonumber(msg.x), y = tonumber(msg.y), t = now(), from = from, sk = msg.sk, kb = msg.kb,
 		}
+	elseif Sync.keepBossKill(room, msg, from) then
+		return
 	elseif not replay then
 		if type(msg.sk) == "string" then room.done[msg.sk] = true end -- (it isn't made late any more: P.hatched)
 		ignore(room, "no " .. tostring(msg.n) .. " here", msg, from)
 	end
+end
+
+-- A wave can come some seconds later here. What the friends' hits had already done
+-- to an enemy of it was lost: he stood here unhurt. It waits for him, as a kill does.
+Sync.KEEP_HIT = 30
+function Sync.keepHit(room, msg, why)
+	if why ~= "early" or not msg.w or type(msg.sk) ~= "string" or encounterDone(room) then return false end
+	local size, a, left = tonumber(msg.mh), tonumber(msg.a) or 0, tonumber(msg.h)
+	if not size or size <= 0 or a < 0 then return false end
+	room.keptHits = room.keptHits or {}
+	local k = room.keptHits[msg.sk]
+	if not k then
+		local n = 0
+		for _ in pairs(room.keptHits) do n = n + 1 end
+		if n >= 64 then return false end
+		k = { n = msg.n, a = 0, t = now() }
+		room.keptHits[msg.sk] = k
+	end
+	if k.n ~= msg.n then return false end
+	k.a = k.a + a / size
+	if left and left >= 0 then k.left = math.min(k.left or 1, left / size) end
+	return true
+end
+function Sync.tickKeptHits()
+	local room = Sync.room
+	if not room.keptHits or not inRun() then return end
+	for sk, k in pairs(room.keptHits) do
+		local u = room.byKey[sk]
+		if now() - k.t > Sync.KEEP_HIT or room.done[sk] or u and (u.Name ~= k.n or not alive(u)) then room.keptHits[sk] = nil
+		elseif u and u.ActivationFinished and not invulnerable(u) and type(u.MaxHealth) == "number" then
+			room.keptHits[sk] = nil
+			-- (what is left there says it best: armor is gone then, too)
+			local amount = k.left and u.MaxHealth * (1 - k.left) + (tonumber(u.HealthBuffer) or 0) or k.a * u.MaxHealth
+			local before = u.Health
+			if amount > 0 then Sync.applyHit(room, u, { a = amount, mh = u.MaxHealth }) end
+			logLine(("%s was hit before he came here: %s to %s health"):format(tostring(u.Name), tostring(before), tostring(u.Health)))
+		end
+	end
+	if next(room.keptHits) == nil then room.keptHits = nil end
+end
+
+-- The friends beat this room's boss while this player was still loading: he isn't
+-- made here yet, and the word was lost. He waited at full health for one player.
+function Sync.keepBossKill(room, msg, from)
+	local data = type(msg.n) == "string" and not msg.sk and EnemyData and EnemyData[msg.n]
+	if type(data) ~= "table" or not data.IsBoss or encounterDone(room) then return false end
+	for _, u in ipairs(room.units) do if u.Name == msg.n and not alive(u) then return false end end -- he died here as well
+	room.bossKills = room.bossKills or {}
+	if #room.bossKills < 8 then room.bossKills[#room.bossKills + 1] = { l = msg.l, n = msg.n, from = from } end
+	return true
+end
+function Sync.tickBossKills()
+	local room = Sync.room
+	local list = room.bossKills
+	if not list or not inRun() then return end
+	for i = #list, 1, -1 do
+		local k, unit = list[i], nil
+		for _, u in ipairs(room.units) do
+			if u.IsBoss and u.Name == k.n and alive(u) and u.ActivationFinished and not u.InTransition then
+				if not u.MPLid or u.MPLid == k.l then unit = u break end
+				unit = unit or u -- hit here already, so it has a name of its own
+			end
+		end
+		if unit then
+			table.remove(list, i)
+			if unit.MPLid then room.byLid[k.l] = unit else bind(room, unit, k.l) end
+			logLine(playerName(k.from) .. " beat " .. k.n .. " before he was here")
+			Sync.beatenBy(unit, k.from)
+			remoteKill(room, unit)
+		end
+	end
+	if #list == 0 then room.bossKills = nil end
 end
 
 -- Hits on enemies that weren't there yet, in the order they came. A pair takes
@@ -2967,6 +3170,7 @@ local function processCredits()
             table.remove(room.credits,i)
             bind(room,unit,c.l)
             room.stats.waited=room.stats.waited+1
+            unit.MPKillBy=c.kb
             remoteKill(room, unit)
 		else
 			i = i + 1
@@ -4431,7 +4635,7 @@ local function sendLocalState()
 		ir = running, fr = running and runTag() or "", dp = running and depth() or 0,
 		mp = hero.Mana and math.floor(hero.Mana) or nil, mm = hero.MaxMana,
 		talk=running and Sync.talking() or nil, fightReady=running and CurrentRun.CurrentRoom.MPReadyFight or nil,
-        sn = running and Sync.scene or nil, op = running and Sync.open() or nil,
+        sn = running and Sync.scene or nil, op = running and Sync.open() or nil, aw = running and Sync.areUp() or nil,
         er = Net.isHost() and running and CurrentRun.CurrentRoom and Sync.erisRoom(CurrentRun.CurrentRoom) and CurrentRun.CurrentRoom.MPErisSeen or nil,
         dn = MP_Party.down and true or nil, bz = guard("choosing", MP_Party.choosing) or nil,
 	}
@@ -4507,6 +4711,7 @@ local function handleEvent(from, msg)
         r.gate = r.gate or {}
         r.gate[msg.k] = r.gate[msg.k] or {}
         r.gate[msg.k][from] = true
+        if r.begun and r.begun[msg.k] then Net.sendEvent({ e = "begun", rk = r.key, k = msg.k, to = from }) end
     elseif e == "begun" and from == 1 and not Net.isHost() and msg.rk == Sync.room.key and type(msg.k) == "string" then
         Sync.room.begun = Sync.room.begun or {}
         Sync.room.begun[msg.k] = true
@@ -4528,6 +4733,10 @@ local function handleEvent(from, msg)
         Sync.receiveHatch(from,msg)
     elseif e == "clock" then
         MP_Patterns.receiveClock(from,msg)
+    elseif e == "aid" then
+        MP_Combat.receiveAid(msg)
+    elseif e == "score" then
+        MP_Patterns.receiveScore(from, msg)
     elseif e == "ended" then
         Sync.receiveEnded(from, msg)
     elseif e == "fell" then
@@ -4673,7 +4882,7 @@ function Sync.processInbox()
 			r.mp, r.mm, r.dn, r.bz, r.p = m.mp, m.mm, m.dn, m.bz, m.p
 			r.zag = m.zag==true
 			r.er = m.er==true
-			r.sn, r.op = m.sn, m.op==true
+			r.sn, r.op, r.aw = m.sn, m.op==true, m.aw==true
 			r.bt, r.tp = tonumber(m.bt), m.tp==true -- the countdown, and whether it stands still there
 			r.sh, r.gd, r.tk = m.sh==true, tonumber(m.gd), tonumber(m.tk) -- in a shop, with this much gold and these tokens
             r.talk,r.fightReady=m.talk==true,m.fightReady==true
@@ -6066,6 +6275,10 @@ function Sync.tick()
 		guard("pendingKills", processCredits)
 		guard("hatches", Sync.tickHatch)
 		guard("unborn", Sync.tickUnborn)
+		guard("bossKills", Sync.tickBossKills)
+		guard("keptHits", Sync.tickKeptHits)
+		guard("aid", MP_Combat.tickAid)
+		guard("heldHits", Sync.tickHeld)
 		guard("wavePace", Sync.wavePace)
 		guard("clockPace", MP_Patterns.pace)
 		guard("bossHurry", MP_Patterns.hurry)
@@ -6279,10 +6492,28 @@ end
 -- Host: enemies that stand in the room from the start don't stir before that.
 -- (Those that come in waves wait in HandleEnemySpawns.)
 function Sync.asleep(u)
-	return Net.isHost() and Net.isActive() and Net.count() > 1 and Sync.route.runId and inRun() and cfg().WaitForParty ~= false
+	return Net.isActive() and Net.count() > 1 and Sync.route.runId and inRun() and cfg().WaitForParty ~= false
 		and type(u) == "table" and not u.IsBoss and not u.IsAlly and not u.AlwaysTraitor and not u.Charmed
 		and type(u.Name) == "string" and not u.Name:find("^NPC_") and not CurrentRun.CurrentRoom.Leaving
-		and not Sync.everyoneOpen() or false
+		and Sync.waitsToWake() or false
+end
+-- The host decides. The others' copies went by nobody: they woke by themselves and
+-- were at it for up to four seconds before the host's.
+function Sync.waitsToWake()
+	if Net.isHost() then return not Sync.everyoneOpen() end
+	local h, d = Sync.remote[1], depth()
+	if not h or not Net.players[1] or not h.ir or h.dead or h.fr ~= runTag() or now() - (h.t or 0) > 5 then return false end
+	if h.dp == d and h.m == currentMap() then return not h.aw end
+	return h.dp == d or h.dp == d - 1
+end
+-- Host: the enemies of this room are up (sent along with where he stands).
+function Sync.areUp()
+	if not Net.isHost() or not inRun() then return nil end
+	local r = Sync.room
+	if r.ref ~= CurrentRun.CurrentRoom then return nil end
+	r.upFrom = r.upFrom or now()
+	r.up = r.up or cfg().WaitForParty == false or now() - r.upFrom > Sync.ARRIVE_WAIT or Sync.everyoneOpen() or nil
+	return r.up
 end
 
 -- Chronos drags the party into Asphodel. Whoever hasn't met him there yet gets
@@ -6506,16 +6737,26 @@ function Sync.applyPhase(msg)
     Sync.refreshGroup(boss)
     Sync.redrawHealth(boss)
     AIHealthThresholdReached(boss)
-    -- That ends one wait. Struck while taking aim, a friend's Eris went on to the
-    -- next one and changed stage two seconds after the host's.
-    local stage,phase=boss.AIStageActive,boss.CurrentPhase
+end
+
+-- A locally triggered threshold can also be followed by another weapon wait.
+-- Keep a single retry loop for this precise stage, never the next scene.
+function Sync.wakeStageEnd(boss, room, stage, phase)
+    if not boss.ReachedAIStageEnd or boss.InTransition then return end
+    local old=boss.MPWakingStage
+    if old and old.stage==stage and old.phase==phase then return end
+    local token = {stage=stage,phase=phase}
+    boss.MPWakingStage = token
     thread(function()
         for _=1,40 do
             wait(0.06)
-            if not alive(boss) or boss.InTransition or not boss.ReachedAIStageEnd or boss.AIStageActive~=stage or boss.CurrentPhase~=phase then return end
+            if Sync.room~=room or not online() or not alive(boss) or boss.InTransition
+                or not boss.ReachedAIStageEnd or boss.AIStageActive~=stage or boss.CurrentPhase~=phase
+                or boss.MPWakingStage~=token then break end
             if SetThreadWait and boss.AIThreadName then SetThreadWait(boss.AIThreadName,0.01) end
             if notifyExistingWaiters and boss.AINotifyName then notifyExistingWaiters(boss.AINotifyName) end
         end
+        if boss.MPWakingStage==token then boss.MPWakingStage=nil end
     end)
 end
 
@@ -6531,13 +6772,22 @@ function Sync.catchUp(room,u)
     local deadline=now()+90
     logLine(("%s is beaten already: catching up from stage %s"):format(tostring(u.Name),tostring(u.AIStageActive)))
     while Sync.room==room and alive(u) and now()<deadline do
+        Sync.clearHelpers(room,u)
         if remoteFloor(u)==1 then
-            u.MPCatching=nil
+            local phase=u.CurrentPhase
+            local last=not (u.Phases and (phase or 1)<u.Phases)
+            if last then u.MPCatching=nil end
             if not u.MPFinishing then u.MPFinishing=true Sync.finishSoon(room,u) end
-            return
+            if last then return end
+            -- one of his lives is over. The friends have beaten the next one as well.
+            local till=now()+30
+            while Sync.room==room and alive(u) and u.CurrentPhase==phase and now()<till do wait(0.25) end
+            if u.CurrentPhase==phase then break end
+            deadline=now()+90
+        else
+            Sync.nextStage(u)
+            wait(0.5)
         end
-        Sync.nextStage(u)
-        wait(0.5)
     end
     u.MPCatching=nil
 end
@@ -6735,7 +6985,7 @@ function Sync.checkBoss(u,stage,t)
     for slot,p in pairs(Sync.remote) do
         if Net.players[slot] and not p.dead and not p.dn and p.ir and p.fr==runTag()
             and t-(p.t or 0)<15 and p.dp==depth() and p.m==currentMap()
-            and (p.talk or not c.acks[slot]) then missing=slot break end
+            and not (u.MPBeatenBy and u.MPBeatenBy[slot]) and (p.talk or not c.acks[slot]) then missing=slot break end
     end
     if (not missing or t-c.at>8) and not Sync.otherTalking() and not Sync.talking() then
         c.open=true
@@ -6801,8 +7051,19 @@ function Sync.barrier(u,activation)
     while Net.isActive() and Sync.route.runId and not MP_Party.down do
         if r~=Sync.room or cur~=CurrentRun.CurrentRoom or cur.Leaving or u.IsDead then return false end
         local t=now()
+        -- the stage he waited in is over: nothing is left to wait for
+        if u.IsBoss and u.ReachedAIStageEnd then
+            if t-start>1 then r.grace=t+1 end
+            break
+        end
         local c=u.Checkpoint
-        local loading=Sync.missingFromRoom(depth())[1]
+        -- beaten elsewhere already: he only has to go down here
+        if u.IsBoss and u.MPBeatenBy and (u.MPFinishing or u.MPCatching) then break end
+        -- nobody is waited for twice in the same room
+        local loading
+        for _,name in ipairs(Sync.missingFromRoom(depth())) do
+            if not (r.gaveUp and r.gaveUp[name]) then loading=name break end
+        end
         local dialogue=Sync.talking() or Sync.otherTalking()
         -- the host's has started: no use in waiting for what it waited for
         if not activation and not u.IsBoss and u.CombatKey and r.begun and r.begun[u.CombatKey] and not Sync.talking() then break end
@@ -6815,13 +7076,25 @@ function Sync.barrier(u,activation)
             r.gateAt=r.gateAt or t
             gateOpen=t-r.gateAt>2
         end
-        if not dialogue and not loading and not gate and gateOpen and (r.pendingUntil or 0)<t then
+        -- A boss opens his fight with the host's, not before: the host may wait longer
+        -- for someone who is still loading, and his copies here attacked alone.
+        local early=u.IsBoss and not activation and u.CombatKey and t-start<75 and not (r.begun and r.begun[u.CombatKey])
+            and not (u.MPBeatenBy and u.MPBeatenBy[1]) and Sync.hostInRoom()
+        if early and t-start>0.4 and t-(r.askedAt or 0)>1.5 then
+            r.askedAt=t
+            Net.sendEvent({e="onFeet",rk=r.key,k=u.CombatKey,to=1})
+        end
+        if not early and not dialogue and not loading and not gate and gateOpen and (r.pendingUntil or 0)<t then
             if t-start>1 then r.grace=t+1 end
             break
         end
-        if not dialogue and t-start>(loading and 35 or 9) then
+        if not early and not dialogue and t-start>(loading and 35 or 9) then
             r.grace=t+1
             logLine("Bounded checkpoint released "..tostring(u.Name))
+            if loading then
+                r.gaveUp=r.gaveUp or {}
+                for _,name in ipairs(Sync.missingFromRoom(depth())) do r.gaveUp[name]=true end
+            end
             break
         end
         r.blocked=t+0.25
@@ -6831,7 +7104,7 @@ function Sync.barrier(u,activation)
         end
         wait(0.08)
     end
-    if not activation and not u.IsBoss and u.CombatKey and Net.isHost() and Net.isActive() and Sync.route.runId and not (r.begun and r.begun[u.CombatKey]) then
+    if not activation and u.CombatKey and Net.isHost() and Net.isActive() and Sync.route.runId and not (r.begun and r.begun[u.CombatKey]) then
         r.begun=r.begun or {}
         r.begun[u.CombatKey]=true
         Net.sendEvent({e="begun",rk=r.key,k=u.CombatKey})
@@ -7045,6 +7318,10 @@ function Sync.installHooks()
                 end
                 send(msg)
             end
+            local room,stage,phase=Sync.room,u.AIStageActive,u.CurrentPhase
+            local result=table.pack(base(u,...))
+            Sync.wakeStageEnd(u,room,stage,phase)
+            return table.unpack(result,1,result.n)
         end
         return base(u, ...)
     end)

@@ -304,7 +304,7 @@ for _,count in ipairs({2,3,4}) do
     local h,g=peers[1],peers[2]
     for i,p in ipairs(peers) do
         assert(p.MP_Net.count()==count)
-        p.MP_Net.sendState({x=10*i,y=0,hp=100,m="F_Combat08",fr="test",ir=true,dp=1})
+        p.MP_Net.sendState({x=10*i,y=0,hp=100,m="F_Combat08",fr="test",ir=true,dp=1,aw=i==1 or nil})
     end
     advance(12)
     for _,p in ipairs(peers) do
@@ -414,6 +414,9 @@ for _,count in ipairs({2,3,4}) do
         local u={} h.MP_Combat.pace(u,{x=0,y=0,a=350},1) mm={x=60,y=0,a=14} h.MP_Combat.pace(u,mm,1.1)
         assert(mm.vx==600 and mm.vy==0 and math.abs(mm.va-240)<=1,"pace "..tostring(mm.vx).." "..tostring(mm.va))
         local far={x=5000,y=0,a=14} h.MP_Combat.pace(u,far,1.2) assert(far.vx==0,"a leap isn't a pace")
+        local w={} h.MP_Combat.pace(w,{x=0,y=0,a=0},1) local dash={x=160,y=0,a=0} h.MP_Combat.pace(w,dash,1.1) assert(dash.vx==1600,"a wolf's dash passes for a leap")
+        local own={TrackTargetDuringFire=true,FireSelfVelocity=1600,FireTickSelfVelocity=5} p.MP_Combat.carried({},own) assert(not own.FireSelfVelocity and not own.FireTickSelfVelocity,"pushed twice")
+        own={FireSelfVelocity=1600} p.MP_Combat.carried({IsStationary=true},own) assert(own.FireSelfVelocity==1600,"one that isn't placed lost its push")
         local x,_,a=p.MP_Combat.between(mm,now-0.05,0.1) assert(math.abs(x-30)<0.5 and math.abs(a-2)<0.5,"between "..x.." "..a)
         x=p.MP_Combat.between(mm,now-5,0.1) assert(x==60,"runs on without word")
         -- the game's own wish to turn elsewhere is changed, not fought

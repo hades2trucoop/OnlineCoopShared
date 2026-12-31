@@ -23,7 +23,7 @@
 local Net = {}
 
 Net.PROTOCOL = 627          -- bump when peers on different versions can't play together
-Net.MOD_VERSION = "0.9.56"
+Net.MOD_VERSION = "0.9.69"
 Net.MAX_PLAYERS = 4
 Net.DEFAULT_PORT = 27777
 Net.TIMEOUT = 30          -- seconds of silence before a peer is dropped
@@ -67,6 +67,15 @@ local function now()
 	return socket.gettime()
 end
 Net.now = now
+
+-- Every name that comes by, in one fixed form in the log: the bug report finds
+-- them by it and takes them out, also after the game has loaded its scripts anew.
+Net.names = {}
+function Net.known(name)
+	if type(name) ~= "string" or name == "" or Net.names[name] then return end
+	Net.names[name] = true
+	if Net.onLog then pcall(Net.onLog, "player name <" .. name:gsub("[%c]", " ") .. ">") end
+end
 
 function Net.redactLog(text)
     local cleaned = tostring(text):gsub("%d+%.%d+%.%d+%.%d+", "[address]")
@@ -252,6 +261,7 @@ local function hostHandle(msg, ip, port)
 
 	if msg.t == "hello" then
 		local name = tostring(msg.name or "Player"):sub(1, 24)
+		Net.known(name)
 		if msg.v ~= Net.PROTOCOL then
 			local theirs = msg.mv and tostring(msg.mv):sub(1, 16)
 			local why = ("Different mod versions: the host has Online Co-op %s, you have %s. Everyone needs the same version")
@@ -407,7 +417,7 @@ local function clientHandle(msg, ip, port)
 			if m.e == "roster" then
 				local p = {}
 				for s = 1, Net.MAX_PLAYERS do
-					if m["n" .. s] then p[s] = { name = m["n" .. s], ping = m["p" .. s] } end
+					if m["n" .. s] then Net.known(m["n" .. s]) p[s] = { name = m["n" .. s], ping = m["p" .. s] } end
 				end
 				local old = Net.players
 				setPlayers(p)
@@ -508,6 +518,7 @@ function Net.host(port, name, transport)
 	end
 	udp = s
 	myName = tostring(name or "Host"):sub(1, 24)
+	Net.known(myName)
 	Net.role = "host"
 	Net.mySlot = 1
 	links, addrToSlot, goneSent = {}, {}, {}
@@ -561,6 +572,7 @@ function Net.join(address, port, name, transport)
 	end
 	udp = s
 	myName = tostring(name or "Player"):sub(1, 24)
+	Net.known(myName)
 	Net.role = "client"
 	Net.mySlot = nil
 	links = { [1] = newLink(ip, port, 1, newSession()) }

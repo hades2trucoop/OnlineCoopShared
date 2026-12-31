@@ -54,8 +54,14 @@ local function burst(r,seed,u,d)
         r.plans[seed],r.planCount=nil,r.planCount-1
         if now()-plan.time>4 or plan.count>max then return d end
         count=plan.count
+        if u.IsBoss and d.WeaponName then
+            r.bossBursts=r.bossBursts or {}
+            r.bossBursts[seed]={u=u,w=d.WeaponName}
+        end
     end
     local copy=ShallowCopyTable(d)
+    -- the host counted who is alive already: a helper that still stood here took the place of a new one
+    if not net.isHost() then copy.MaxActiveSpawns=math.max(d.MaxActiveSpawns,64) end
     copy.SpawnsPerBurst,copy.SpawnsPerBurstMin,copy.SpawnsPerBurstMax=count,nil,nil
     copy.SpawnCountDampenTraits=nil
     return copy
@@ -150,6 +156,77 @@ local function aimed(a,...)
     return copy or a
 end
 
+-- Which side of such a battle had the worst of it is drawn by lot as well, as the
+-- fight is set up (RunLogic.lua:1173).
+function P.ambient(r,enc)
+    if config.SharedCombat==false or not MP_Sync.route.runId or not net.isActive() or type(enc)~="table" or enc.MPAmbient then return end
+    enc.MPAmbient=true
+    local plan=EncounterData and EncounterData[enc.Name]
+    plan=type(plan)=="table" and plan.RandomizeAmbientBattleDamagePerGroup
+    if type(plan)~="table" or type(plan.GroupNames)~="table" or type(plan.BattleDamageDataOptions)~="table"
+        or #plan.BattleDamageDataOptions<#plan.GroupNames or type(enc.AmbientBattleDamagePerGroup)~="table" then return end
+    local left,rng,sides={},stream(MP_Sync.stir(MP_Sync.hashText(r.key.."|ambient|"..tostring(enc.Name)))),{}
+    for i,o in ipairs(plan.BattleDamageDataOptions) do left[i]=o end
+    for _,name in ipairs(plan.GroupNames) do sides[name]=table.remove(left,rng:Random(1,#left)) end
+    enc.AmbientBattleDamagePerGroup=sides
+end
+
+-- Nemesis counts who beats more, Heracles which marked enemies are his. Every
+-- game counted for itself, and what a friend's Nemesis or Heracles had beaten
+-- went to this player. The host keeps the score.
+local SCORE={TrackNemesisChallengeProgress={"PlayerKills","NemesisKills","NemesisId",true},
+    TrackHeraclesChallengeProgress={"PlayerMoneyObjective","HeraclesMoneyObjective","HeraclesId"}}
+-- Who beat it, when it wasn't a player: "c" the one who counts along, "n" nobody.
+function P.killedBy(u,args)
+    local a=type(args)=="table" and args.AttackerTable
+    if type(a)=="table" and type(a.Name)=="string" and a.Name:find("^NPC_") then return "c" end
+    local t=tonumber(u.TimeOfLastPlayerDamage)
+    if t and _worldTime and _worldTime-t<5 then return nil end
+    return "n"
+end
+local function setScore(enc,f,s)
+    for i=1,2 do
+        local v=i==1 and s.hp or s.hc
+        if v and enc[f[i]]~=v and (enc[f[i]] or 0)+v>0 then
+            enc[f[i]]=v
+            if f[4] and UpdateObjective then UpdateObjective(f[i],f[i],v,{Pulse=true}) end
+        end
+    end
+end
+function P.score(base,f,enc,u,killer)
+    local r=MP_Sync.room
+    if not r.key or not MP_Sync.route.runId or not net.isActive() or config.ShareEnemyDamage==false or type(enc)~="table" or type(u)~="table"
+        or not f[4] and u.HeraclesBounty==nil then return base(enc,u,killer) end
+    if u.MPKillBy=="c" and killer==nil then killer=ActiveEnemies[enc[f[3]]] end
+    if u.MPKillBy~="n" or killer~=nil then base(enc,u,killer) end
+    r.scores=r.scores or {}
+    local s=r.scores[enc.Name] or {n=0}
+    r.scores[enc.Name]=s
+    s.n=s.n+1
+    if net.isHost() then net.sendEvent({e="score",rk=r.key,k=enc.Name,n=s.n,p=enc[f[1]] or 0,c=enc[f[2]] or 0})
+    elseif s.hn and s.n<=s.hn then setScore(enc,f,s) end
+end
+function P.receiveScore(from,m)
+    local r=MP_Sync.room
+    if from~=1 or net.isHost() or m.rk~=r.key or type(m.k)~="string" or type(m.n)~="number" or type(m.p)~="number" or type(m.c)~="number" then return end
+    r.scores=r.scores or {}
+    local s=r.scores[m.k] or {n=0}
+    r.scores[m.k]=s
+    if s.hn and m.n<=s.hn then return end
+    s.hn,s.hp,s.hc=m.n,m.p,m.c
+    local plan=EncounterData and EncounterData[m.k]
+    local f=plan and SCORE[plan.RequiredKillFunctionName]
+    if not f then return end
+    -- (the last one beaten ends the fight before the host's word is here)
+    local room=CurrentRun.CurrentRoom
+    local seen={}
+    for _,list in ipairs({room.ActiveEncounters or {},room.Encounters or {},{room.Encounter}}) do
+        for _,enc in ipairs(list) do
+            if enc.Name==m.k and not seen[enc] then seen[enc]=true setScore(enc,f,s) end
+        end
+    end
+end
+
 local function scoped(base,kind,owner,weapon,...)
     local s = MP_Sync
     local r = s.room
@@ -237,6 +314,37 @@ function P.receive(from,m)
     end
     match(r,m.k,{name=m.n,x=m.x,y=m.y,time=now()})
     if type(m.egg)=="string" and #m.egg<=120 and r.burstPairs[m.k] then P.hatched(r,m) end
+    P.missing(r,m)
+end
+
+-- A boss's stage ends while he calls his helpers: how many had come by then
+-- differed between the games. The host's count. One that never came here is made
+-- (P.missing), one that never came there goes again (P.extra).
+function P.missing(r,m)
+    local call=r.bossBursts and r.bossBursts[tonumber(m.k:match("^(%d+)%.") or "")]
+    local entry=r.burstPairs[m.k]
+    if not call or not entry or entry.id then return end
+    thread(function()
+        local start=now()
+        while now()-start<1.2 do wait(0.1) end
+        if r~=MP_Sync.room or r.burstPairs[m.k]~=entry or call.u.IsDead or (call.u.Health or 0)<=0 then return end
+        r.burstPairs[m.k]=nil r.burstPending=r.burstPending-1
+        r.lateMade=r.lateMade or {}
+        r.lateMade[m.k]=true
+        P.helper(r,call,m)
+    end)
+end
+function P.extra(r,k,entry)
+    local call=r.bossBursts and r.bossBursts[tonumber(k:match("^(%d+)%.") or "")]
+    if not call or not (r.burstPairs and r.burstPairs[k]==entry) then return end
+    thread(function()
+        local start=now()
+        while now()-start<1.2 do wait(0.1) end
+        local u=ActiveEnemies[entry.id]
+        if r~=MP_Sync.room or r.burstPairs[k]~=entry or not u or u.IsDead or not MP_Sync.hostInRoom() then return end
+        r.burstPairs[k]=nil r.burstPending=r.burstPending-1
+        MP_Sync.vanish(u)
+    end)
 end
 
 -- One of Typhon's eggs, broken by a friend in the very moment it hatched. What
@@ -537,7 +645,13 @@ local function placed(scope,a,id)
         if p and p.X then net.sendEvent({e="burst",rk=scope.room.key,k=k,n=a.Name,x=p.X,y=p.Y,egg=scope.egg}) end
     else
         local entry={id=id,name=a.Name,time=now()}
+        if r.lateMade and r.lateMade[k] then -- made for the host's already
+            r.summonKeys[id]=nil
+            thread(function() wait(0.1) if ActiveEnemies[id] then MP_Sync.vanish(ActiveEnemies[id]) end end)
+            return
+        end
         match(scope.room,k,entry)
+        if not scope.egg then P.extra(r,k,entry) end
         if scope.egg then P.unhatched(r,k,entry) end
     end
 end
@@ -949,6 +1063,23 @@ function P.install(hook)
         if type(args)~="table" or args.Types or not r.key then return base(source,args,...) end
         return scoped(base,"ActivatePrePlaced",tostring(type(source)=="table" and source.Name),
             table.concat(type(args.LegalTypes)=="table" and args.LegalTypes or type(args.Groups)=="table" and args.Groups or {},","),source,args,...)
+    end)
+    -- Olympus: some enemies were fighting each other before anybody came, and the
+    -- game wounds them for it, by lot (up to nine tenths of their health). Each
+    -- game drew its own: the same satyr stood there with 3300 health or with 640.
+    for name,f in pairs(SCORE) do
+        wrap(name,function(base,enc,u,killer) return P.score(base,f,enc,u,killer) end)
+    end
+    -- which of them Heracles marks
+    wrap("CheckHeraclesBounty",function(base,u,...)
+        return scoped(base,"CheckHeraclesBounty",type(u)=="table" and u.MPReg==MP_Sync.room.key and (u.MPSpawnKey or u.CombatKey),"mark",u,...)
+    end)
+    wrap("TakeAmbientBattleDamage",function(base,u,...)
+        local r=MP_Sync.room
+        local owner=type(u)=="table" and not u.TakenAmbientBattleDamage and u.MPReg and u.MPReg==r.key and (u.MPSpawnKey or u.CombatKey)
+        if not owner then return base(u,...) end
+        MP_Sync.guard("ambient",P.ambient,r,u.Encounter)
+        return scoped(base,"TakeAmbientBattleDamage",owner,"ambient",u,...)
     end)
     wrap("DumbFireAttack",function(base,u,name,...)
         if not u or u.MPReg~=MP_Sync.room.key or not ((name=="TyphonHeadGust" and u.Name=="TyphonHead")
