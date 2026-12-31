@@ -97,6 +97,18 @@ end
 function steam.sendInvite(id)
  status(api("sendinvite",id) or "Steam invite unavailable")
 end
+-- Quietly, for a screen that only wants to show an invite when one comes.
+function steam.listen()
+ api("enable")
+end
+-- The invite shown on the screen (CoopSteam.dll tells of it as it arrives).
+function steam.accept()
+ local o=steam.offer
+ steam.offer=nil
+ if not o then return end
+ if api("accept",o.id)~="ok" then status("The invite is no longer there. Ask for a new one") return end
+ steam.start("join")
+end
 function steam.enable()
  local r=ask("enable")
  status(r=="ok" and "Waiting for Steam invite" or r)
@@ -115,8 +127,12 @@ function steam.tick()
  local t=Net.now()
  if t<nextPoll then return end
  nextPoll=t+(Net.viaSteam and 0.03 or steam.pending and 0.1 or 0.4)
- local event,id=api("poll")
- if event=="invite" then
+ local event,id,name=api("poll")
+ if event=="offered" then
+  steam.offer={id=id,name=name,at=t}
+  if Net.onLog then Net.onLog("a Steam friend invites") end
+ elseif event=="invite" then
+  steam.offer=nil
   if not steam.pending then steam.start("join") end
  elseif event=="error" then
   steam.pending=false

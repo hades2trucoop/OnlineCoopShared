@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.9.81]
+
+Everyone in the party needs this version. A player with another one is now told in the game which version to get.
+
+The co-op menu
+
+- Host, invite friends, answer invites, see the party and change settings in a menu in the game's own look. In the Crossroads the key named at the bottom left opens it (the one that shows your boons in a run). In a run it is behind the `Co-op` tab of the boon screen.
+- The black screen after loading a shared run has the same menu and shows who is ready and who is missing.
+- Invites show in the game, with Accept and Decline, and go away after 30 seconds.
+- Changed settings count the next time you load a save from the main menu, never in the middle of a run.
+- The mod's version is at the bottom right of the main menu.
+
+Players
+
+- Friends have the sparks of the laurel and the glow on the arm in every room, and the outline of the Dark Side hex.
+- With the mod MelSkin: the colours some outfits give the sparks, the arm glow and the outline show for friends who have MelSkin, too.
+- Friends no longer hold their weapons in the Crossroads.
+- The boon screen shows your friends' boons and arcana more clearly.
+
+Technical
+
+- `CoopSteam.dll` is new, for the invites in the game. Its source code is in the `native` folder.
+
 ## [0.9.79]
 
 Update the whole party. It still connects to 0.9.69 (protocol 627), but the fixes only work between players who have 0.9.79.

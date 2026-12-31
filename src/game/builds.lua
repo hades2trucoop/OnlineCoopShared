@@ -89,15 +89,21 @@ function B.receive(from, m)
 end
 
 -- ----------------------------------------------------------------- the view
--- While the boon screen is open: side by side in the free space below the
--- description. (Below the party panel the game's keyword boxes covered it.)
+-- While the boon screen is open, below the descriptions: a plate for each friend
+-- with the first of their boons and their arcana. All of them are in their tab.
+-- (Below the party panel the game's keyword boxes covered it.)
 local view
-local PER_ROW, STEP = 7, 43
-local CARDS, CARD_STEP, CARD_LINE = 10, 29.5, 43 -- the arcana, small
-local LEFT, BOTTOM, WIDE, GAP = 506, 200, 310, 8 -- (clear of the magick bar and the spoken lines)
+local BOONS, STEP = 11, 42
+local CARDS, CARD_STEP = 19, 24.5 -- the arcana, small
+local LEFT, BOTTOM, WIDE, GAP, NAME = 512, 196, 640, 6, 146 -- (clear of the magick bar and the spoken lines)
 B.PINS = 4 -- this many pinned descriptions need the space themselves
 
-function B.close() MP_Panel.close(view) view = nil end
+function B.close()
+	local v = view
+	view = nil
+	if not v or v.gen ~= S().gen then return end
+	for _, id in ipairs(v.ids) do pcall(Destroy, { Id = id }) end
+end
 
 function B.viewTick()
 	local open = ActiveScreens and ActiveScreens.TraitTrayScreen and not ActiveScreens.TraitTrayScreen.Closing and not ActiveScreens.RunClear
@@ -109,35 +115,54 @@ function B.viewTick()
 	local rows, height = {}, 0
 	for slot, m in pairs(B.mates) do
 		if net.players[slot] and slot ~= L().me() and m.run == L().runTag() and #m.list > 0 then
-			local lines = math.min(4, math.ceil(#m.list / PER_ROW))
-			local cards = math.min(3, math.ceil(#(m.cards or {}) / CARDS))
-			rows[#rows + 1] = { slot = slot, m = m, lines = lines, cards = cards }
-			height = math.max(height, 58 + lines * STEP + cards * CARD_LINE)
+			local cards = m.cards or {}
+			rows[#rows + 1] = { slot = slot, m = m, cards = cards, h = #cards > 0 and 92 or 56 }
+			height = height + rows[#rows].h + GAP
 		end
 	end
 	if #rows == 0 then return end
 	table.sort(rows, function(a, b) return a.slot < b.slot end)
-	local wide = #rows * WIDE + (#rows - 1) * GAP
-	view = MP_Panel.open(LEFT + wide / 2, ScreenHeight - BOTTOM - height / 2, wide, height)
-	for c, r in ipairs(rows) do
-		local left, y = (c - 1) * (WIDE + GAP) - wide / 2, 24 - height / 2
-		view.text(left + 14, y, MP_Party.shortName(net.players[r.slot].name), 16, MP_Panel.gold, "Left")
+	local group = "HUD_Main"
+	view = { ids = {}, gen = S().gen }
+	local function add(id) view.ids[#view.ids + 1] = id return id end
+	local function icon(x, y, animation, scale)
+		local id = add(CreateScreenObstacle({ Name = "BlankObstacle", Group = group, X = x, Y = y }))
+		SetAnimation({ DestinationId = id, Name = animation })
+		SetScale({ Id = id, Fraction = scale })
+	end
+	local function text(x, y, value, size, color, align, font)
+		local id = add(CreateScreenObstacle({ Name = "BlankObstacle", Group = group, X = x, Y = y }))
+		CreateTextBox({ Id = id, Text = value, Font = font or "P22UndergroundSCMedium", FontSize = size, Color = color or { 1, 1, 1, 1 }, Justification = align or "Center",
+			OutlineColor = { 0.02, 0.04, 0.06, 1 }, OutlineThickness = 2, ShadowColor = { 0, 0, 0, 1 }, ShadowOffset = { 0, 2 } })
+	end
+	local mid, y = LEFT + WIDE / 2, ScreenHeight - BOTTOM - height
+	text(mid, y - 42, "Party", 20, nil, nil, "P22UndergroundSCLightTitling")
+	add(MP_Lobby.trim(group, mid, y - 18, 0.55))
+	for _, r in ipairs(rows) do
+		add(MP_Lobby.plate(group, mid, y + r.h / 2, WIDE, r.h))
+		text(LEFT + 20, y + r.h / 2, MP_Party.shortName(net.players[r.slot].name), 17, nil, "Left")
+		local line = y + 28
 		for i, item in ipairs(r.m.list) do
-			local line = math.floor((i - 1) / PER_ROW)
-			if line >= r.lines then break end
+			local x = LEFT + NAME + 20 + (i - 1) * STEP
+			if i == BOONS and #r.m.list > BOONS then
+				text(x, line, "+" .. (#r.m.list - BOONS + 1), 17, MP_Panel.gold)
+				break
+			end
 			local data = TraitData[item.n]
-			local dx, dy = left + 27 + ((i - 1) % PER_ROW) * STEP, y + 36 + line * STEP
-			view.icon(dx, dy, data.Icon, 0.24)
+			icon(x, line, data.Icon, 0.23)
 			local ok, frame = pcall(GetTraitFrame, { Name = item.n, Rarity = item.r, Frame = data.Frame, NoFrame = data.NoFrame, FrameRarities = data.FrameRarities })
-			if ok and frame then view.icon(dx, dy, frame, 0.24) end
-			if item.s > 1 then view.text(dx + 12, dy + 13, tostring(item.s), 12) end
+			if ok and frame then icon(x, line, frame, 0.23) end
+			if item.s > 1 then text(x + 12, line + 12, tostring(item.s), 12) end
 		end
-		y = y + 34 + r.lines * STEP
-		for i, image in ipairs(r.m.cards or {}) do
-			local line = math.floor((i - 1) / CARDS)
-			if line >= r.cards then break end
-			view.icon(left + 22 + ((i - 1) % CARDS) * CARD_STEP, y + 6 + line * CARD_LINE, image, 0.068)
+		for i, image in ipairs(r.cards) do
+			local x = LEFT + NAME + 12 + (i - 1) * CARD_STEP
+			if i == CARDS and #r.cards > CARDS then
+				text(x, y + 69, "+" .. (#r.cards - CARDS + 1), 15, MP_Panel.gold)
+				break
+			end
+			icon(x, y + 69, image, 0.055)
 		end
+		y = y + r.h + GAP
 	end
 end
 

@@ -4880,6 +4880,8 @@ local function handleEvent(from, msg)
 		end
 	elseif e == "resume" then
 		Sync.onResume(from, msg)
+	elseif e == "invites" then
+		MP_Lobby.onInvites(from, msg)
 	elseif e == "resumeGo" then
 		Sync.onResumeGo(from, msg)
 	elseif e == "down" or e == "revive" or e == "reviveCheck" or e == "reviveReceipt" or e == "reviveReply" or e == "risen" then
@@ -5069,7 +5071,7 @@ function Sync.runRecord()
 	end
 	if #names == 0 then return nil end
 	table.sort(names)
-	local rec = { v = 1, run = run, start = deepCopy(src.start), mates = names }
+	local rec = { v = 1, run = run, start = deepCopy(src.start), mates = names, me = playerName(me()) }
 	for _, k in ipairs({ "exits", "encs", "seeds", "flips", "doors", "doorsDone", "cages" }) do
 		rec[k] = {}
 		for at, v in pairs(src[k] or {}) do
@@ -5123,6 +5125,12 @@ function Sync.holdParty()
 	if not h then return {}, 0, nil end
 	local missing, ready, ahead = {}, 0, nil
 	for _, n in ipairs(h.rec.mates) do missing[#missing + 1] = n end
+	-- whoever loads a copy of a friend's save is in that friend's list, too
+	if h.rec.me then
+		missing[#missing + 1] = h.rec.me
+		local own = Net.isActive() and playerName(me()) or cfg().PlayerName
+		for i, n in ipairs(missing) do if n == own then table.remove(missing, i) break end end
+	end
 	for slot, p in pairs(h.peers) do
 		if p.run == h.rec.run and Net.players[slot] then
 			ready = ready + 1
@@ -5140,8 +5148,8 @@ function Sync.holdLines()
 	if not h then return nil end
 	local lines = { "Saved co-op run with " .. table.concat(h.rec.mates, ", ") .. " (room " .. h.d .. ")" }
 	if not Net.isActive() then
-		lines[2] = "Get the party back: open the mod menu (Insert, unless you changed it), then one of you hosts and the others join."
-		lines[3] = "The run goes on when everyone is here. The menu can also start it alone."
+		lines[2] = "One of you hosts and invites, the others wait for the invite."
+		lines[3] = "The run goes on when everyone is here."
 		return lines
 	end
 	local missing, ready, ahead = Sync.holdParty()
@@ -5264,6 +5272,18 @@ function Sync.onResumeGo(from, msg)
 	holdEnd(h)
 end
 
+-- What sort of run this is, in the game's own words.
+function Sync.runKind(run)
+	run = run or {}
+	if run.IsDreamRun then return "Dream Dive" end
+	local trial = run.ActiveBounty
+	if trial then
+		return MP_Trials and MP_Trials.random(type(BountyData) == "table" and BountyData[trial]) and "Random Chaos Trial" or "Chaos Trial"
+	end
+	local seen = run.BiomesReached or {}
+	return (seen.N or seen.O or seen.P or seen.Q) and "Surface run" or "Underworld run"
+end
+
 -- What the hold waits for, on the screen. The game's own black covers every
 -- layer, signs too, so whoever loaded a shared run saw nothing at all: here a
 -- black picture of the mod's own stands in for it, with the lines before it.
@@ -5274,6 +5294,7 @@ function Sync.holdSign(h)
 		if s then
 			FadeOut({ Color = Color.Black, Duration = 0 })
 			for _, id in ipairs(s.ids) do pcall(Destroy, { Id = id }) end
+			for _, id in ipairs(s.art or {}) do pcall(Destroy, { Id = id }) end
 			pcall(Destroy, { Id = s.black })
 			Sync.holdShown = nil
 		end
@@ -5281,6 +5302,9 @@ function Sync.holdSign(h)
 	end
 	if not CreateScreenObstacle or not ScreenWidth or not ScreenHeight then return end
 	local lines = Sync.holdLines() or {}
+	-- the title stands alone, as on the game's own screens
+	lines[1] = Sync.runKind(CurrentRun) -- (no room: everyone goes on from their own save)
+	table.insert(lines, 1, "Saved co-op run")
 	local text = table.concat(lines, "|")
 	if s and s.text == text then return end
 	local first = not s
@@ -5291,16 +5315,18 @@ function Sync.holdSign(h)
 		SetScaleX({ Id = s.black, Fraction = ScreenWidth / 480 * 1.1 })
 		SetScaleY({ Id = s.black, Fraction = ScreenHeight / 270 * 1.1 })
 		SetColor({ Id = s.black, Color = { 0, 0, 0, 1 } })
+		s.art = guard("holdArt", MP_Lobby.scene) or {}
 	end
 	s.text = text
 	for i = #lines + 1, #s.ids do ModifyTextBox({ Id = s.ids[i], Text = " " }) end
 	for i, line in ipairs(lines) do
 		local id = s.ids[i]
 		if id then ModifyTextBox({ Id = id, Text = line }) else
-		id = CreateScreenObstacle({ Name = "BlankObstacle", Group = "Combat_Menu_TraitTray_Overlay_Text", X = ScreenWidth / 2, Y = ScreenHeight * 0.42 + (i - 1) * 64 })
+		id = CreateScreenObstacle({ Name = "BlankObstacle", Group = "Combat_Menu_TraitTray_Overlay_Text", X = ScreenWidth / 2 + MP_Lobby.SHIFT, Y = i == 1 and 84 or 130 + (i - 1) * 40 })
 		s.ids[i] = id
-		CreateTextBox({ Id = id, Text = line, Font = "P22UndergroundSCMedium", FontSize = i == 1 and 26 or 20, Justification = "Center", Width = ScreenWidth * 0.7,
-			Color = i == 1 and { 1, 0.84, 0.52, 1 } or { 1, 1, 1, 1 }, ShadowColor = { 0, 0, 0, 1 }, ShadowOffset = { 0, 2 }, OutlineThickness = 0 })
+		CreateTextBox({ Id = id, Text = line, Font = i == 1 and "P22UndergroundSCLightTitling" or i == 2 and "LatoItalic" or "P22UndergroundSCMedium", FontSize = i == 1 and 32 or 20,
+			Justification = "Center", Width = ScreenWidth * 0.5, Color = i == 2 and { 0.8, 0.8, 0.8, 1 } or { 1, 1, 1, 1 },
+			ShadowColor = { 0, 0, 0, 1 }, ShadowOffset = { 0, 3 }, OutlineThickness = i == 1 and 3 or 0, OutlineColor = { 0, 0, 0, 1 } })
 		end
 	end
 	if first then FadeIn({ Duration = 0 }) end
@@ -5311,14 +5337,17 @@ local function holdRoom(room)
 	if not h then return end
 	guard("holdScreen", function()
 		FadeOut({ Color = Color.Black, Duration = 0 })
-		AddInputBlock({ Name = "OnlineCoopHold" })
+		-- the menu on it is a screen of the game, which holds the player itself
+		if not guard("lobbyHold", MP_Lobby.holdOpen) then AddInputBlock({ Name = "OnlineCoopHold" }) end
 		AddTimerBlock(CurrentRun, "OnlineCoopHold")
 	end)
 	-- wait() stays outside pcall
 	while guard("holdStep", Sync.holdStep, h) do
 		guard("holdSign", Sync.holdSign, h)
+		guard("lobbyTick", MP_Lobby.tick)
 		wait(0.1, "OnlineCoopHold")
 	end
+	guard("lobbyHoldEnd", MP_Lobby.holdClose)
 	guard("holdSign", Sync.holdSign)
 	guard("holdScreen", function()
 		RemoveInputBlock({ Name = "OnlineCoopHold" })
@@ -6294,6 +6323,7 @@ function Sync.tick()
 	guard("giftsTick", MP_Gifts.tick)
 	guard("trapsTick", MP_Effects.tick)
 	guard("statsTick", MP_Stats.tick)
+	guard("lobbyTick", MP_Lobby.tick)
 	if MP_Trials then guard("trialsTick", MP_Trials.tick, t) end
 	if MP_Vows then guard("clock", MP_Vows.clock, t) end
 	guard("signalTick", MP_Signal.tick)
@@ -7226,8 +7256,9 @@ end
 function Sync.waitText(t)
     if Sync.hold then return not Sync.holdShown and "Saved party run - See the mod menu" or nil end
     local link=Sync.connectionNotice
-    if link and t-link.at<6 and not Net.isActive() and not Sync.talking() then
+    if link and t-link.at<(Net.refused and Net.refused.version and 15 or 6) and not Net.isActive() and not Sync.talking() then
         if Net.isReconnecting() then return "Reconnecting to the party" end
+        if Net.refused and Net.refused.version then return Net.refused.why end
         return "Co-op connection - See the mod menu"
     end
     local m=Sync.notice
@@ -7386,6 +7417,7 @@ function Sync.installHooks()
 	MP_Effects.install(hook)
 	MP_Builds.install(hook) -- before the numbers: their tab makes the list this one adds to
 	MP_Stats.install(hook)
+	MP_Lobby.install(hook)
 	-- a hit still waiting to be drawn when its fight is already over (a friend's
 	-- late blow while the room is being left) has no shared bar to update any more;
 	-- the game would end itself over that

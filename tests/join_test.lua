@@ -59,7 +59,7 @@ local function peer(slot)
     end
     if fork then run(env,"game/patterns.lua") run(env,"game/combat.lua") run(env,"game/guard.lua") if files["game/avatar.lua"] then if files["game/playerfx.lua"] then run(env,"game/playerfx.lua") end run(env,"game/avatar.lua") if files["game/pet.lua"] then run(env,"game/pet.lua") end if files["game/raised.lua"] then run(env,"game/raised.lua") end end end
     if files["game/vows.lua"] then run(env,"game/vows.lua") run(env,"game/contract.lua") end
-    if files["game/party.lua"] then run(env,"game/party.lua") end for _,n in ipairs({"panel","together","effects","builds","gifts","stats","signal"}) do if files["game/"..n..".lua"] then run(env,"game/"..n..".lua") end end run(env,"game/sync.lua")
+    if files["game/party.lua"] then run(env,"game/party.lua") end for _,n in ipairs({"panel","together","effects","builds","gifts","stats","lobby","signal"}) do if files["game/"..n..".lua"] then run(env,"game/"..n..".lua") end end run(env,"game/sync.lua")
     assert(load([[
         GlobalVoiceLines={}
         function RandomFloat(lo,hi,r) if r then return lo+(hi-lo)*r:Random() end return hi/slot end
@@ -1017,6 +1017,32 @@ do
     g.MP_Avatar.effect({Name=fx,DestinationId=me}) assert(g.MP_Avatar.worn[fx])
     g.MP_Avatar.effect({Name=fx,DestinationId=me},true) assert(not g.MP_Avatar.worn[fx],"still worn")
     g.MP_Avatar.effect({Name=fx,DestinationId=me}) g.MP_Avatar.newMap() assert(not g.MP_Avatar.worn[fx],"carried to the next map")
+end
+-- laurel sparks, arm glow and outline: told by their owner, put on every new body, a stranger's colours only where they exist
+do
+    local h,g=meet(run(3,"F_Combat08"),run(1,"F_Combat01"))
+    h.CurrentRun.CurrentRoom.Encounter.Completed=true step(200) together(h,g,3)
+    local body=h.MP_Sync.ghosts[2] assert(body)
+    local on,rims={},{}
+    h.CreateAnimation=function(a) if a.DestinationId==body.id then on[a.Name]=(on[a.Name] or 0)+1 end end
+    h.StopAnimation=function(a) if a.DestinationId==body.id then if a.Name then on[a.Name]=nil end for _,n in pairs(a.Names or {}) do on[n]=nil end end end
+    h.AddOutline=function(a) rims[a.Id]=a end h.RemoveOutline=function(a) rims[a.Id]=nil end
+    local base=h.GetBaseDataValue
+    h.GetBaseDataValue=function(a) if a.Type=="Animation" and a.Property=="FilePath" then return a.Name:find("^Chaos") and "x" or {} end return base and base(a) end
+    local map=h.MP_Sync.mapName
+    local function say(m) m.m,m.ids,m.w=map,"","" h.MP_Avatar.receiveLasting(2,m) end
+    say{la="LaurelCindersSpawner"} say{la="LaurelCindersSpawner"} assert(on.LaurelCindersSpawner==1,"sparks "..tostring(on.LaurelCindersSpawner))
+    say{la="ChaosLaurelCindersSpawner",ar="ChaosMelArmGlow",o="0,200,160,1,10,0.6"}
+    assert(on.ChaosLaurelCindersSpawner==1 and on.ChaosMelArmGlow==1 and not on.LaurelCindersSpawner and not on.MelArmGlow and rims[body.id].G==200)
+    say{la="OtherLaurelCindersSpawner",ar="-"} assert(on.LaurelCindersSpawner==1 and not on.ChaosMelArmGlow and not on.MelArmGlow and not rims[body.id],"unknown outfit")
+    say{la="Laurel'; x",ar="a/b"} assert(not on["Laurel'; x"] and not on["a/b"])
+    -- the owner's side
+    local me=g.CurrentRun.Hero.ObjectId local A=g.MP_Avatar g.MapState=g.MapState or {}
+    A.effect({Name="LaurelCindersSpawner",DestinationId=me}) local s=A.mySpark() assert(s.laurel=="LaurelCindersSpawner" and not s.arm)
+    A.effect({Name="MelArmGlow",DestinationId=me},true) assert(s.arm=="-") A.effect({Name="ChaosMelArmGlow",DestinationId=me}) assert(s.arm=="ChaosMelArmGlow")
+    A.outline({Id=me,R=1,G=2,B=3}) assert(s.rim=="1,2,3,1,3,0.6",s.rim) A.outline({Id=me+1},true) assert(s.rim) A.outline({Id=me},true) assert(not s.rim)
+    local before=g.MapState g.MapState={} assert(not A.mySpark().laurel,"kept for the next map") g.MapState=before
+    A.look({Property="GrannyModel",Value="Odd_Mesh",DestinationId=me,["zerp-MelSkinSkipGrannyModelSwap"]=true}) assert(A.looks["GrannyModel|"].x==1)
 end
 -- names in full, without dots
 do

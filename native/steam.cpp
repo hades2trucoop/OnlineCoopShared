@@ -1,4 +1,4 @@
-// Hades II Co-op 0.9.15 review. Windows x64 Steamworks flat API adapter.
+// Hades II Co-op 0.9.81. Windows x64 Steamworks flat API adapter.
 // Reuse the game's Steam session. Manual launches can opt into a separate init.
 #include <windows.h>
 #include <initializer_list>
@@ -68,6 +68,25 @@ struct Invite:Callback {
  int GetCallbackSizeBytes() override {return 16;}
 };
 static Invite invitation;
+// An invite that has only arrived (LobbyInvite_t): who sent it, to which lobby, of which
+// game. It is offered to the Lua side and joined only after the player accepts it there.
+struct Offer { std::atomic<ID> user,lobby; std::atomic<ULONGLONG> at; std::atomic<bool> fresh; };
+static Offer offers[4];
+static std::atomic<unsigned> nextOffer;
+struct Arrived:Callback {
+ void Run(P e) override {
+  auto v=static_cast<ID*>(e);
+  if(!v[0]||((v[1]>>52)&15)!=8)return;
+  Offer *o=nullptr;
+  for(auto& x:offers)if(x.user.load()==v[0])o=&x;
+  if(!o)o=&offers[nextOffer++%4];
+  o->fresh.store(false);
+  o->user.store(v[0]);o->lobby.store(v[1]);o->at.store(GetTickCount64());
+  o->fresh.store(true);
+ }
+ int GetCallbackSizeBytes() override {return 24;}
+};
+static Arrived arrived;
 static std::atomic<ID> requests[8];
 struct Request:Callback {
  void Run(P e) override {
@@ -124,6 +143,7 @@ static const char* missing="Steam API unavailable"; static bool initialize(){
  if(!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS|GET_MODULE_HANDLE_EX_FLAG_PIN,
     reinterpret_cast<LPCWSTR>(&invitation),&self))return false;
  RegisterCallback(&invitation,333);
+ RegisterCallback(&arrived,503);
  RegisterCallback(&request,1251);
  int count=0;auto args=CommandLineToArgvW(GetCommandLineW(),&count);
  if(args){
@@ -162,6 +182,10 @@ static bool refresh(){
 static int str(P L,const char* s){push(L,s,strlen(s));return 1;}
 static int num(P L,ID n){char buf[32];auto result=std::to_chars(buf,buf+32,n);push(L,buf,result.ptr-buf);return 1;}
 static int fail(P L,const char* reason){leave();str(L,"error");str(L,reason);return 2;}
+static bool isFriend(ID id){
+ for(int j=0,n=GetFriendCount(fr,4);j<n;j++)if(id==GetFriendByIndex(fr,j,4))return true;
+ return false;
+}
 static int poll(P L){
  if(pending){
   bool bad=false;
@@ -196,6 +220,13 @@ static int poll(P L){
   }
  }else if(invited.load() && BLoggedOn(user)){
   target=invited.exchange(0);if(target)return str(L,"invite");
+ }else if(!lobby && !pending && BLoggedOn(user)){
+  for(auto& o:offers)if(o.fresh.exchange(false)){
+   ID id=o.user.load();
+   if(GetTickCount64()-o.at.load()>30000||!isFriend(id))continue;
+   const char *name=GetFriendPersonaName(fr,id);
+   str(L,"offered");num(L,id);str(L,name?name:"Steam friend");return 3;
+  }
  }
  return 0;
 }
@@ -253,6 +284,15 @@ static int command(P L){
   ActivateGameOverlayInviteDialog(fr,lobby);return str(L,"ok");
  }
  if(pending||lobby)return str(L,"Wait for the previous Steam lobby to close");
+ if(!strcmp(op,"accept")){
+  size_t n=0;auto s=arg(L,2,&n);ID id=0;
+  if(!s||std::from_chars(s,s+n,id).ptr!=s+n||!id)return 0;
+  for(auto& o:offers)if(o.user.load()==id&&GetTickCount64()-o.at.load()<90000){
+   target=o.lobby.load();o.user.store(0);
+   return str(L,"ok");
+  }
+  return str(L,"No Steam invite available");
+ }
  if(!strcmp(op,"host")||!strcmp(op,"join")){
   me=GetSteamID(user);creating=!strcmp(op,"host");
   if(!me||(!creating&&!target))return str(L,"No Steam invite available");

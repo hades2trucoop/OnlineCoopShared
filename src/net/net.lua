@@ -23,7 +23,7 @@
 local Net = {}
 
 Net.PROTOCOL = 627          -- bump when peers on different versions can't play together
-Net.MOD_VERSION = "0.9.79"
+Net.MOD_VERSION = "0.9.81"
 Net.MAX_PLAYERS = 4
 Net.DEFAULT_PORT = 27777
 Net.TIMEOUT = 30          -- seconds of silence before a peer is dropped
@@ -75,6 +75,37 @@ function Net.known(name)
 	if type(name) ~= "string" or name == "" or Net.names[name] then return end
 	Net.names[name] = true
 	if Net.onLog then pcall(Net.onLog, "player name <" .. name:gsub("[%c]", " ") .. ">") end
+end
+
+-- Everyone needs the host's version: rooms and fights only stay the same when
+-- both games follow the same rules. Which of the two is older: -1, 0 or 1.
+function Net.compareVersions(a, b)
+	local function parts(v)
+		local list = {}
+		for n in tostring(v or ""):gmatch("%d+") do list[#list + 1] = tonumber(n) end
+		return list
+	end
+	local x, y = parts(a), parts(b)
+	for i = 1, math.max(#x, #y) do
+		local d = (x[i] or 0) - (y[i] or 0)
+		if d ~= 0 then return d < 0 and -1 or 1 end
+	end
+	return 0
+end
+
+-- Where a player's messages come from: a Steam ID in a Steam lobby.
+function Net.addressOf(slot)
+	return links[slot] and links[slot].ip or nil
+end
+
+-- What a guest with another version is told.
+function Net.versionText(host, guest)
+	if host and guest and Net.compareVersions(guest, host) > 0 then
+		return ("The host has to update Online Co-op to %s. The host has %s, you have %s"):format(guest, host, guest)
+	elseif host then
+		return ("Update Online Co-op to %s to join this host. You have %s"):format(host, guest or "an older version")
+	end
+	return ("The host has to update Online Co-op to %s. The host has an older version"):format(guest)
 end
 
 function Net.redactLog(text)
@@ -221,7 +252,7 @@ local function dropSlot(slot, why)
 end
 
 local function welcome(slot, cn)
-	rawSend(links[slot], { t = "welcome", slot = slot, v = Net.PROTOCOL, c = cn })
+	rawSend(links[slot], { t = "welcome", slot = slot, v = Net.PROTOCOL, mv = Net.MOD_VERSION, c = cn })
 end
 
 -- The slot for a hello from a new address: the one the client says it had,
@@ -262,11 +293,11 @@ local function hostHandle(msg, ip, port)
 	if msg.t == "hello" then
 		local name = tostring(msg.name or "Player"):sub(1, 24)
 		Net.known(name)
-		if msg.v ~= Net.PROTOCOL then
-			local theirs = msg.mv and tostring(msg.mv):sub(1, 16)
-			local why = ("Different mod versions: the host has Online Co-op %s, you have %s. Everyone needs the same version")
-				:format(Net.MOD_VERSION, theirs or "an older one")
-			udp:sendto(Codec.encode({ t = "reject", why = why }), ip, port)
+		if msg.v ~= Net.PROTOCOL or msg.mv ~= Net.MOD_VERSION then
+			local theirs = msg.mv and tostring(msg.mv):gsub("[^%w%.%-]", ""):sub(1, 16)
+			local why = Net.versionText(Net.MOD_VERSION, theirs)
+			udp:sendto(Codec.encode({ t = "reject", why = why, ver = Net.MOD_VERSION }), ip, port)
+			Net.turnedAway = { name = name, version = theirs, at = now() }
 			logEvery("v" .. key, ("turned away %s at %s: they have Online Co-op %s (protocol %s), this lobby needs protocol %d")
 				:format(name, key, theirs or "0.1.4 or older", tostring(msg.v), Net.PROTOCOL))
 			return
@@ -384,6 +415,15 @@ local function clientHandle(msg, ip, port)
 	local t = msg.t
 	if t == "welcome" then
 		-- a late welcome from an earlier hello has another session's number
+		if not Net.mySlot and tonumber(msg.c) == link.sid and msg.mv ~= Net.MOD_VERSION then
+			-- hosts up to 0.9.80 let every version in and don't say which one they have
+			local why = Net.versionText(msg.mv and tostring(msg.mv):sub(1, 16), Net.MOD_VERSION)
+			Net.stop()
+			Net.refused = { why = why, version = true, at = now() }
+			Net.status = why
+			log("left the lobby again: " .. why)
+			return
+		end
 		if not Net.mySlot and tonumber(msg.c) == link.sid then
 			Net.mySlot = msg.slot
 			local again = Net.reconnecting or nil
@@ -403,7 +443,8 @@ local function clientHandle(msg, ip, port)
 		if why:find("host protocol", 1, true) then
 			why = why .. ". You have Online Co-op " .. Net.MOD_VERSION .. ". Everyone needs the same version"
 		end
-		Net.status = "Rejected: " .. why
+		Net.refused = { why = why, version = msg.ver ~= nil or why:find("version", 1, true) ~= nil, at = now() }
+		Net.status = msg.ver and why or "Rejected: " .. why
 		log(("%s:%d turned us away: %s"):format(link.ip, link.port, why))
 	elseif t == "ack" then
 		if msg.sn == link.sid and link.out[msg.a] then

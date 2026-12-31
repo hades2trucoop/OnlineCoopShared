@@ -46,6 +46,10 @@ end
 function A.weapon()
 	-- the Dark Side hex puts the weapon away (SpellTransform, SpellLogic.lua:1428)
 	if type(MapState) == "table" and MapState.TransformArgs then return "none" end
+	-- where nobody can fight the game puts it away, too (SetupHeroObject, RoomLogic.lua:1666)
+	local room = CurrentHubRoom or CurrentRun and CurrentRun.CurrentRoom
+	local data = type(room) == "table" and (RoomData and RoomData[room.Name] or room)
+	if type(data) == "table" and data.BlockCombat then return "none" end
 	local hero = CurrentRun and CurrentRun.Hero
 	local list = WeaponSets and WeaponSets.HeroPrimaryWeapons
 	if hero and type(hero.Weapons) == "table" and type(list) == "table" then
@@ -497,7 +501,7 @@ end
 function A.effect(args, stop)
 	if A.replaying or type(args) ~= "table" or args.UseScreenLocation then return end
 	local me = hero()
-	if me and args.DestinationId == me.ObjectId then A.wears(args, stop) end
+	if me and args.DestinationId == me.ObjectId and A.wears(args, stop) and args.Name then return end -- goes with A.tellLasting
 	local h = online()
 	-- several can be stopped in one go: the moon over her head while a hex is
 	-- ready (SpellPresentation.lua:266) stayed with friends for good
@@ -572,12 +576,14 @@ function A.look(args)
 	local h = hero()
 	if not h or args.DestinationId ~= h.ObjectId then return end
 	local m = { p = args.Property, v = tostring(args.Value or "null"), o = args.OriginalAttachmentModel, am = args.AttachmentMeshName }
+	-- MelSkin says when a shape is one of its outfits', which only its own files hold
+	if args["zerp-MelSkinSkipGrannyModelSwap"] and m.v ~= "Melinoe_Mesh" then m.x = 1 end
 	A.looks[m.p .. "|" .. tostring(m.o or m.am or "")] = m
 	if online() and A.lookSent then A.sendLook(m) end
 end
 
 function A.sendLook(m)
-	net.sendEvent({ e = "look", p = m.p, v = m.v, o = m.o, am = m.am })
+	net.sendEvent({ e = "look", p = m.p, v = m.v, o = m.o, am = m.am, x = m.x })
 end
 
 -- The art her boons and weapon need, which another game may not have loaded.
@@ -773,9 +779,83 @@ A.LASTING = 1.5
 -- they never saw the scythe's glow again (Thanatos at full Mortality).
 A.WORN = { ThanatosMaxMortalityFx = "FX_Standing_Add", HyperArmorLoop = "", AresMelBuff = "" }
 A.worn = {}
+-- The sparks of her laurel, the glow on her arm and an outline around her (the
+-- Dark Side hex, some outfits of MelSkin). They hang on her from the moment a
+-- room is set up, when nobody has a body for her yet. MapState is new for every
+-- map, and she is set up before this mod hears of the map: so it tells the maps apart.
+local LAUREL, ARM = "LaurelCindersSpawner", "MelArmGlow"
+A.spark = {}
+function A.mySpark()
+	if A.spark.map ~= MapState then A.spark = { map = MapState } end
+	return A.spark
+end
+function A.sparks(name, stop) -- true if it is one of these
+	if type(name) ~= "string" then return false end
+	local s = nil
+	if name:find(LAUREL, 1, true) then
+		s = A.mySpark()
+		if not stop then s.laurel, s.arm = name, nil elseif s.laurel == name then s.laurel = nil end
+	elseif name:sub(-#ARM) == ARM then
+		s = A.mySpark()
+		-- the plain one comes and goes with the laurel by itself; "-" is none at all
+		if not stop then s.arm = name elseif s.arm == name or not s.arm and name == ARM then s.arm = "-" end
+	end
+	if s then A.lastingAt = 0 end
+	return s ~= nil
+end
+function A.outline(args, off)
+	local h = hero()
+	if A.replaying or type(args) ~= "table" or not h then return end
+	local id = args.Id or args.DestinationId
+	if id ~= h.ObjectId and not (off and type(args.Ids) == "table" and Contains and Contains(args.Ids, h.ObjectId)) then return end
+	local function n(v, other) return ("%.3g"):format(tonumber(v) or other) end
+	local rim = not off and table.concat({ n(args.R, 255), n(args.G, 255), n(args.B, 255), n(args.Opacity, 1), n(args.Thickness, 3), n(args.Threshold, 0.6) }, ",") or nil
+	local s = A.mySpark()
+	if s.rim ~= rim then s.rim, A.lastingAt = rim, 0 end
+end
+-- An outfit's own colours exist only in a game that has that outfit.
+A.known = { [LAUREL] = true, [ARM] = true }
+local function here(name, other)
+	if type(name) ~= "string" or #name > 80 or not name:match("^[%w_ ]+$") then return nil end
+	if A.known[name] == nil then
+		local ok, v = pcall(GetBaseDataValue, { Type = "Animation", Name = name, Property = "FilePath" })
+		-- (for a name it doesn't know the game answers with an empty table)
+		A.known[name] = ok and type(v) == "string" and v ~= ""
+	end
+	return A.known[name] and name or other
+end
+function A.sparkNow(g, m)
+	local laurel, arm = here(m.la, LAUREL), m.ar ~= "-" and here(m.ar, ARM) or m.ar == "-" and "-" or nil
+	if g.shape then laurel, arm = nil, nil end -- turned into a sheep she wears neither
+	if laurel ~= g.laurel or arm ~= g.arm then
+		if g.laurel then A.replay(StopAnimation, { Name = g.laurel, DestinationId = g.id, IncludeCreatedAnimations = true }) end
+		A.replay(StopAnimation, { Names = { ARM, g.arm ~= "-" and g.arm or nil }, DestinationId = g.id })
+		if laurel then A.replay(CreateAnimation, { Name = laurel, DestinationId = g.id }) end
+		if laurel and arm then
+			A.replay(StopAnimation, { Name = ARM, DestinationId = g.id })
+			if arm ~= "-" then A.replay(CreateAnimation, { Name = arm, DestinationId = g.id }) end
+		end
+		g.laurel, g.arm = laurel, arm
+	end
+	local rim = type(m.o) == "string" and #m.o < 60 and m.o or nil
+	if rim ~= g.rim and type(AddOutline) == "function" and type(RemoveOutline) == "function" then
+		g.rim = rim
+		local v = {}
+		for x in (rim or ""):gmatch("[^,]+") do v[#v + 1] = tonumber(x) end
+		if #v == 6 then
+			A.replay(AddOutline, { Id = g.id, R = v[1], G = v[2], B = v[3], Opacity = v[4], Thickness = v[5], Threshold = v[6], FadeInDuration = 0.3 })
+		else A.replay(RemoveOutline, { Id = g.id }) end
+	end
+end
+
 function A.wears(args, stop)
 	local names = stop and type(args.Names) == "table" and args.Names or { args.Name }
-	for _, name in pairs(names) do if A.WORN[name] then A.worn[name] = not stop or nil end end
+	local mine = false
+	for _, name in pairs(names) do
+		if A.WORN[name] then A.worn[name] = not stop or nil end
+		mine = A.sparks(name, stop) or mine
+	end
+	return mine
 end
 function A.wearNow(g, list)
 	g.worn = g.worn or {}
@@ -805,13 +885,14 @@ function A.tellLasting(t)
 	local worn = {}
 	for name in pairs(A.worn) do worn[#worn + 1] = name end
 	table.sort(worn)
-	net.sendEvent({ e = "lasting", m = MP_Sync.mapName, ids = table.concat(list, ","), w = table.concat(worn, ",") })
+	local s = A.mySpark()
+	net.sendEvent({ e = "lasting", m = MP_Sync.mapName, ids = table.concat(list, ","), w = table.concat(worn, ","), la = s.laurel, ar = s.arm, o = s.rim })
 end
 
 function A.receiveLasting(from, m)
 	local g = friend(from, m)
 	if not g or type(m.ids) ~= "string" then return end
-	if type(m.w) == "string" and #m.w < 200 then A.wearNow(g, m.w) end
+	if type(m.w) == "string" and #m.w < 200 then A.wearNow(g, m.w) A.sparkNow(g, m) end
 	local on = {}
 	for id in m.ids:gmatch("%d+") do on[tonumber(id)] = true end
 	local ids, t = {}, now()
@@ -1554,7 +1635,7 @@ local function wear(g, m)
 		if not A.toldLook then A.toldLook = true MP_Sync.logLine("A friend wears " .. v:sub(1, 60) .. ", which isn't installed here: shown in the usual dress") end
 		v = ""
 	end
-	if m.p == "GrannyModel" and v == "Default" then v = "Melinoe_Mesh" end
+	if m.p == "GrannyModel" and (v == "Default" or m.x and not A.hasLook("zerp-MelSkin/")) then v = "Melinoe_Mesh" end
 	A.replay(SetThingProperty, { Property = m.p, Value = v, OriginalAttachmentModel = m.o, AttachmentMeshName = m.am, DestinationId = g.id })
 	if m.p ~= "GrannyModel" or g.model == v then return end
 	-- the new shape stands in its own way before anything is drawn
@@ -1684,6 +1765,8 @@ function A.install(hook)
 	after("CreateAnimation", A.effect)
 	after("StopAnimation", function(args) A.effect(args, true) end)
 	after("SetThingProperty", A.look)
+	after("AddOutline", function(args) A.outline(args) end)
+	after("RemoveOutline", function(args) A.outline(args, true) end)
 	after("SwapAnimation", function(args)
 		if A.replaying or type(args) ~= "table" or not named(args.Name) then return end
 		if args.Reverse then A.swaps[args.Name] = nil else A.swaps[args.Name] = args.DestinationName end

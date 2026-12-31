@@ -87,8 +87,14 @@ local function friendAddresses(max)
 	return table.concat(list, ", ")
 end
 
+-- What is stored: once a save is loaded it can differ from what counts (main.lua).
+local function chosen(key)
+	if MP_StoredConfig then return MP_StoredConfig(key) end
+	return config[key]
+end
+
 local function checkbox(label, key)
-	local v, pressed = ImGui.Checkbox(label, config[key] ~= false)
+	local v, pressed = ImGui.Checkbox(label, chosen(key) ~= false)
 	if pressed then config[key] = v end
 end
 
@@ -261,27 +267,30 @@ local function lobbyBody()
 
 		ImGui.Separator()
 		ImGui.Text("Party rules (host's settings drive the route)")
+		if MP_ConfigFixed and MP_ConfigFixed() then
+			ImGui.TextWrapped("A save is loaded: changes made here count after you go back to the main menu.")
+		end
 		checkbox("Follow host's route", "FollowHostRoute")
 		checkbox("Host waits for party at doors", "WaitForParty")
 		checkbox("Without voting: any player can pick the door", "AnyonePicksDoor")
-		local vote, voteUsed = ImGui.Checkbox("Host: vote on the next door", config.RouteVote == true)
+		local vote, voteUsed = ImGui.Checkbox("Host: vote on the next door", chosen("RouteVote") == true)
 		if voteUsed then config.RouteVote = vote end
-		if config.RouteVote == true then
+		if chosen("RouteVote") == true then
 			local rules = { "most", "all", "host" }
 			local names = { most = "Most votes win, a tie is drawn", all = "Everyone has to agree", host = "The host has the last word" }
 			local at = 1
-			for i, r in ipairs(rules) do if r == config.RouteVoteRule then at = i end end
+			for i, r in ipairs(rules) do if r == chosen("RouteVoteRule") then at = i end end
 			if ImGui.Button("Vote: " .. names[rules[at]]) then config.RouteVoteRule = rules[at % #rules + 1] end
 		end
 		checkbox("Go through doors together", "MoveTogether")
 		checkbox("Fallen players stay and can be revived", "ReviveTokens")
 		checkbox("Share enemy damage and kills", "ShareEnemyDamage")
 		checkbox("Scale enemy HP by party size", "ScaleEnemyHealth")
-		local per, perUsed = ImGui.SliderFloat("HP per extra player", config.EnemyHealthPerExtraPlayer or 0.75, 0, 2, "+%.2fx")
+		local per, perUsed = ImGui.SliderFloat("HP per extra player", chosen("EnemyHealthPerExtraPlayer") or 0.75, 0, 2, "+%.2fx")
 		if perUsed then config.EnemyHealthPerExtraPlayer = per end
 		checkbox("Host: more enemies and faster attacks per player", "PartyPressure")
 		checkbox("Roll my own boons and relics", "IndependentLoot")
-		local other, otherUsed = ImGui.Checkbox("Offer me boons my friends don't have", config.PreferDifferentBoons == true)
+		local other, otherUsed = ImGui.Checkbox("Offer me boons my friends don't have", chosen("PreferDifferentBoons") == true)
 		if otherUsed then config.PreferDifferentBoons = other end
 		checkbox("Share Weak, Daze and Freeze", "ShareEffects")
 		checkbox("Show the party's results after a run", "ShowResults")

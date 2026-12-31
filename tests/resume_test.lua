@@ -58,7 +58,7 @@ local function peer(slot)
         return inbox
     end
     if fork then run(env,"game/patterns.lua") run(env,"game/combat.lua") run(env,"game/guard.lua") if files["game/avatar.lua"] then if files["game/playerfx.lua"] then run(env,"game/playerfx.lua") end run(env,"game/avatar.lua") if files["game/pet.lua"] then run(env,"game/pet.lua") end if files["game/raised.lua"] then run(env,"game/raised.lua") end end end
-    if files["game/party.lua"] then run(env,"game/party.lua") end for _,n in ipairs({"panel","together","effects","builds","gifts","stats","signal"}) do if files["game/"..n..".lua"] then run(env,"game/"..n..".lua") end end run(env,"game/sync.lua")
+    if files["game/party.lua"] then run(env,"game/party.lua") end for _,n in ipairs({"panel","together","effects","builds","gifts","stats","lobby","signal"}) do if files["game/"..n..".lua"] then run(env,"game/"..n..".lua") end end run(env,"game/sync.lua")
     assert(load([[
         GlobalVoiceLines={}
         function RandomFloat(lo,hi,r) if r then return lo+(hi-lo)*r:Random() end return hi/slot end
@@ -431,6 +431,12 @@ for host=1,1 do
     assert(not reads("mod menu"),"an old line stayed")
     assert(#peers[1].entered==0 and #peers[2].entered==0,"started without P3")
     assert(peers[1].MP_Sync.holdLines()[2]:find("P3"),peers[1].MP_Sync.holdLines()[2])
+    do -- the line under the title: what sort of run, never a room
+        local S=peers[2].MP_Sync
+        assert(reads("Underworld run") and not reads("Room "),"the line under the title")
+        assert(S.runKind({BiomesReached={N=true}})=="Surface run" and S.runKind({IsDreamRun=true})=="Dream Dive" and S.runKind({})=="Underworld run")
+        assert(S.runKind({ActiveBounty="nothing of the sort"})=="Chaos Trial")
+    end
     assert(peers[3].MP_Net.join("10.0.0.1",27777,"P3"))
     step(200)
     for i=1,3 do

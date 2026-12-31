@@ -72,3 +72,11 @@ ui.press="Host private Steam lobby" frame() frame()
 local hosted for _,op in ipairs(calls) do hosted=hosted or op=="host" end assert(hosted,"bridge not asked to host")
 assert(ui.buttons["Cancel Steam request"] or ui.buttons["Close lobby"],"no way back")
 print("load and lobby passed")
+-- while a save is loaded a rule stays as it was; a change is kept for after the main menu
+do frame() if ui.buttons["Close lobby"] then ui.press="Close lobby" end frame() frame()
+ assert(env.config.RouteVote==true and not env.MP_ConfigFixed()) game.CurrentRun={} assert(env.config.RouteVote==true and env.MP_ConfigFixed())
+ ui.press="Host: vote on the next door" frame() assert(env.config.RouteVote==true and env.MP_StoredConfig("RouteVote")==false,"changed in the middle of a game")
+ env.MP_FreshConfig() assert(env.config.RouteVote==true) env.config.PlayerName="Nyx" assert(env.config.PlayerName=="Nyx","the name is not a rule")
+ game.CurrentRun=nil env.MP_FreshConfig() assert(env.config.RouteVote==false) env.config.RouteVote=true
+ local ui2={ExitButton={}} env.MP_TitleText(ui2) assert(ui2.UpdateTitleText.HelpTextId=="Online Co-op "..env.MP_Net.MOD_VERSION) end
+print("settings passed")

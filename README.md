@@ -51,17 +51,17 @@ Every player needs their own copy of the game and the same version of this mod.
 ## Play together
 
 1. Everyone loads a save and waits in the Crossroads. Similar progress works best.
-2. Open the Hell2Modding menu (usually the `Insert` key) and choose `Online Co-op`.
-3. Friends choose `Listen for Steam invites`.
-4. The host chooses `Host private Steam lobby`, waits for `Hosting on Steam`, then chooses `Invite Steam friends`.
-5. Friends accept the invite in Steam while the game is running.
-6. Start the run.
+2. The host presses the key named at the bottom left (`Co-op`, the same key that shows your boons in a run) and chooses `Host and invite friends`, then a friend.
+3. The invite shows in the friend's game. They press the key it names and choose `Accept`. Accepting in Steam works, too.
+4. Start the run. During a run the menu is behind the `Co-op` tab of the boon screen.
 
-Only play with people you trust. For Direct IP / LAN, the host's UDP port 27777 has to be reachable.
+To continue a shared run another day, everyone loads the save they played with. The game waits on a black screen with the same menu until the party is back.
+
+Only play with people you trust. Direct IP / LAN is in the Hell2Modding menu (usually the `Insert` key) under `Online Co-op`. For it, the host's UDP port 27777 has to be reachable.
 
 ## Settings
 
-The common ones are in the `Online Co-op` menu. All of them are in the mod's config file (`Config editor` in r2modman), for example:
+The common ones are in the co-op menu. A change counts the next time you load a save from the main menu. All of them are in the mod's config file (`Config editor` in r2modman), for example:
 
 - `RouteVote`, `RouteVoteRule`: vote on doors, and how a vote is decided
 - `ScaleEnemyHealth`, `EnemyHealthPerExtraPlayer`: enemy health for bigger parties
@@ -76,7 +76,7 @@ The common ones are in the `Online Co-op` menu. All of them are in the mod's con
 - Chaos Trials: every player must have unlocked the Trial in their own save. Random Trials roll equipment separately and use the host's vows.
 - Small visual differences between players can happen, and a slow connection shows friends' attacks later.
 - The mod contains `CoopSteam.dll`, a small library made for this mod. It connects the mod to Steam's lobbies, invites and messages. It is not made by Valve and not signed. Its [source code](https://github.com/hades2trucoop/OnlineCoopShared/tree/main/native) is public.
-- To report a problem, open the `Online Co-op` menu and choose `Save bug report`. After a crash, start the game again and choose `Save bug report of the last game`. The file is saved in the profile's `ReturnOfModding` folder, without your Windows user name, player names, addresses and IDs. Other mods may write things of their own, so have a look before you share it.
+- To report a problem, open the Hell2Modding menu (usually the `Insert` key), choose `Online Co-op` and then `Save bug report`. After a crash, start the game again and choose `Save bug report of the last game`. The file is saved in the profile's `ReturnOfModding` folder, without your Windows user name, player names, addresses and IDs. Other mods may write things of their own, so have a look before you share it.
 
 ## AI Usage Disclaimer
 
