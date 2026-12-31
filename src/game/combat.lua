@@ -63,64 +63,79 @@ end
 -- tells how much of an enemy its helpers have taken off by now, and whoever is
 -- behind catches up. A hit that lands late after that is not counted twice.
 C.AID_WAIT,C.AID_BACK = 0.7,3
-local function byHelper(args)
+-- Keep collateral damage separate so a missed explosion cannot cancel
+-- an unrelated companion hit on the other screen.
+local function source(u,args,r)
     local a = type(args)=="table" and args.AttackerTable
-    return type(a)=="table" and type(a.Name)=="string" and a.Name:find("^NPC_")~=nil
+    if type(a)~="table" or a==u then return end
+    if type(a.Name)=="string" and a.Name:find("^NPC_") then return "MPAid" end
+    if a.MPReg==r.key and not a.IsAlly and not a.Charmed then return "MPCollateral" end
 end
 function C.aided(u,args,hp,armor)
     local r = MP_Sync.room
-    if not byHelper(args) or config.ShareEnemyDamage==false or not MP_Sync.route.runId or not r.key or u.MPReg~=r.key
+    local field = source(u,args,r)
+    if not field or config.ShareEnemyDamage==false or not MP_Sync.route.runId or not r.key or u.MPReg~=r.key
         or u.IsBoss or u.IsAlly or u.Charmed or type(hp)~="number" or type(u.Health)~="number" then return end
     local key,size = u.MPSpawnKey or u.CombatKey,tonumber(u.MaxHealth)
     if not key or not size or size<=0 then return end
     local lost = math.max(0,hp-u.Health)+math.max(0,(tonumber(armor) or 0)-(tonumber(u.HealthBuffer) or 0))
     if lost<=0 then return end
-    local credit = u.MPAidCredit
-    if credit and now()-credit.at>C.AID_BACK then credit,u.MPAidCredit = nil,nil end
+    local credit = u[field.."Credit"]
+    if credit and now()-credit.at>C.AID_BACK then credit,u[field.."Credit"] = nil,nil end
     if credit and not u.IsDead and u.Health>0 then
         local back = math.min(credit.a*size,lost)
         credit.a,lost = credit.a-back/size,lost-back
-        if credit.a<=0.0001 then u.MPAidCredit=nil end
-        u.Health = math.min(size,u.Health+back)
+        if credit.a<=0.0001 then u[field.."Credit"]=nil end
+        -- Refund only what this hit took. An armor-only hit must not
+        -- increase life, and the armor part cannot disappear at full HP.
+        local life = math.min(back,math.max(0,hp-u.Health))
+        u.Health = math.min(size,u.Health+life)
+        if back>life then u.HealthBuffer=math.min(armor or 0,(u.HealthBuffer or 0)+back-life) end
         MP_Sync.redrawHealth(u)
         if lost<=0 then return end
     end
-    u.MPAid = (u.MPAid or 0)+lost/size
+    u[field] = (u[field] or 0)+lost/size
     r.aidOut = r.aidOut or {}
-    r.aidOut[key] = u
+    r.aidOut[field..key] = {unit=u,field=field,key=key}
 end
 function C.receiveAid(m)
     local r = MP_Sync.room
     if m.rk~=r.key or type(m.sk)~="string" or not finite(m.by) or m.by<=0 or m.by>20 then return end
     r.aidIn = r.aidIn or {}
-    local k = r.aidIn[m.sk]
+    local field = m.world and "MPCollateral" or "MPAid"
+    local id = field..m.sk
+    local k = r.aidIn[id]
     if not k then
         local n=0 for _ in pairs(r.aidIn) do n=n+1 end
         if n>=120 then return end
-        k={n=m.n,t=0,at=now()} r.aidIn[m.sk]=k
+        k={n=m.n,t=0,at=now(),key=m.sk,field=field} r.aidIn[id]=k
     end
-    if k.n==m.n then k.t=math.max(k.t,m.by) end
+    local by=m.by
+    if finite(m.precise) and m.precise>0 and m.precise<=2e9 and math.abs(m.precise/1e8-by)<0.00011 then by=m.precise/1e8 end
+    if k.n==m.n then k.t=math.max(k.t,by) end
 end
 function C.tickAid()
     local r,t = MP_Sync.room,now()
     if r.aidOut and t>=(r.aidAt or 0) then
         r.aidAt=t+0.1
-        for key,u in pairs(r.aidOut) do
-            if not u.IsDead then net.sendEvent({e="aid",rk=r.key,sk=key,n=u.Name,by=math.floor(u.MPAid*10000+0.5)/10000}) end
+        for _,item in pairs(r.aidOut) do
+            local u,field,key = item.unit,item.field,item.key
+            if not u.IsDead then net.sendEvent({e="aid",rk=r.key,sk=key,n=u.Name,by=u[field],precise=math.floor(u[field]*1e8+0.5),world=field=="MPCollateral" or nil}) end
         end
         r.aidOut=nil
     end
     if not r.aidIn then return end
-    for key,k in pairs(r.aidIn) do
+    for id,k in pairs(r.aidIn) do
+        local key,field=k.key,k.field
         local u = r.byKey and r.byKey[key] or r.combatUnits and r.combatUnits[key]
-        if r.done and r.done[key] or u and (u.IsDead or u.Name~=k.n) or t-k.at>30 then r.aidIn[key]=nil
-        elseif u and u.ActivationFinished and t-k.at>=C.AID_WAIT then
-            local gap,size = k.t-(u.MPAid or 0),tonumber(u.MaxHealth)
-            r.aidIn[key]=nil
+        if r.done and r.done[key] or u and (u.IsDead or u.Name~=k.n) or t-k.at>30 then r.aidIn[id]=nil
+        elseif u and not u.IsBoss and not u.IsAlly and not u.Charmed and u.ActivationFinished and not MP_Sync.isProtected(u) and t-k.at>=C.AID_WAIT then
+            local gap,size = k.t-(u[field] or 0),tonumber(u.MaxHealth)
+            r.aidIn[id]=nil
             if gap>0.0005 and size then
-                u.MPAid=k.t
-                local c = u.MPAidCredit
-                u.MPAidCredit={a=(c and t-c.at<=C.AID_BACK and c.a or 0)+gap,at=t}
+                u[field]=k.t
+                local c = u[field.."Credit"]
+                u[field.."Credit"]={a=(c and t-c.at<=C.AID_BACK and c.a or 0)+gap,at=t}
                 MP_Sync.applyHit(r,u,{a=gap*size,mh=size})
             end
         end
@@ -1341,7 +1356,12 @@ function C.stride(u,m)
     local vx,vy=m.vx,m.vy
     if not finite(vx) or not finite(vy) then return end
     local v=math.sqrt(vx*vx+vy*vy)
-    if v<60 or v>1400 then return end -- a dash isn't a walk
+    if v>1400 then
+        -- Release the old walk so a dash can stop and resume in a new direction.
+        u.MPGoing,u.MPWay=nil,nil
+        return
+    end
+    if v<60 then return end
     local ux,uy=vx/v,vy/v
     local x,y=m.x+ux*400,m.y+uy*400
     local spot=u.MPStride

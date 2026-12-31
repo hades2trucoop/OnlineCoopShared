@@ -344,11 +344,14 @@ function T.checkpoint()
 end
 function T.recover()
 	local saved=CurrentRun and CurrentRun.MPTrialKit
-	if not saved or saved.name~=T.current() or type(saved.kit)~="table" then return end
+	if type(saved)~="table" or not saved.name or saved.name~=T.current() or type(saved.kit)~="table" then return end
 	if not StoredGameState then game.StoredGameState=DeepCopyTable(saved.kit) end
 	pending=StoredGameState
 end
 function T.restore(base,...)
+	-- the game's own way home (HubPostBountyLoad) comes here before anything
+	-- else, and with nothing stored it would have thrown the copy away as well
+	if not StoredGameState then T.recover() end
 	local result=table.pack(base(...))
 	if not StoredGameState then
 		pending=nil
@@ -357,8 +360,10 @@ function T.restore(base,...)
 	return table.unpack(result,1,result.n)
 end
 function T.returnRoom(base, room, ...)
-	if not pending then T.recover() end
-	if pending and pending ~= StoredGameState then pending = nil end
+	-- A reload can discard the temporary game state while the module still
+    -- holds the old pointer. Recover before the first hub setup equips a kit.
+    if pending and pending ~= StoredGameState then pending = nil end
+    if not pending then T.recover() end
 	if pending and T.current() and room and (room.Name == "Hub_Main" or room.Name == "Hub_PreRun")
 		and not (SessionState and SessionState.InFlashback) and type(RestorePackagedBountyGameState) == "function" then
 		pending = nil

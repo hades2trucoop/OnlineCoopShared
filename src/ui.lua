@@ -294,8 +294,10 @@ local function lobbyBody()
 				ImGui.Text("Saving the bug report...")
 			elseif ImGui.Button("Save bug report") then
 				MP_Report.save()
+			elseif ImGui.Button("Save bug report of the last game") then
+				MP_Report.save(true)
 			end
-			ImGui.TextWrapped(MP_Report.note or "Makes a copy of the log without your Windows user name, player names and addresses.")
+			ImGui.TextWrapped(MP_Report.note or "Makes a copy of the log without your Windows user name, player names and addresses. After a crash, start the game again and use the second one.")
 		end
 		if ImGui.CollapsingHeader("Log") then
 			for _, line in ipairs(Sync.log) do ImGui.Text(line) end

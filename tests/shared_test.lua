@@ -347,6 +347,19 @@ for _,count in ipairs({2,3,4}) do
         run(0.2) assert(not spot[2],"she landed before the host's")
         spot[1]=h.MP_Patterns.landing(function() return 701 end,{}, {Name="NPC_Athena_01"})
         run(0.5) for i=1,#peers do assert(spot[i]==701,"Athena elsewhere "..tostring(spot[i])) end
+        local her={Name="NPC_Heracles_01"}
+        for i=2,count do
+            local p=peers[i]
+            p.thread(function() spot[i]=p.MP_Patterns.landing(function() return 899 end,{},her) end)
+        end
+        run(0.15)
+        h.MP_Patterns.landing(function() return 855 end,{},her)
+        run(0.5)
+        for i=2,count do
+            assert(spot[i]==855,"Heracles pre-fight position differs "..tostring(spot[i]))
+            local p=peers[i]
+            assert(p.MP_Patterns.landing(function() return 0 end,{}, {Name="NPC_Athena_01"})==701,"wrong companion")
+        end
     end
     -- two posts from the room's map: a friend's hit lands on the same one, wherever it stands here
     for i,p in ipairs(peers) do
@@ -477,6 +490,37 @@ for _,count in ipairs({2,3,4}) do
         assert(math.abs(u.Health-675)<=1,"unhurt although hit before he came: "..u.Health) assert(not S.room.keptHits)
         h.ActiveEnemies[594]=nil table.remove(S.room.units) S.room.byKey["cage2/G#2.6"]=nil S.room.byLid["2.971"]=nil
     end
+    do
+        local C=peers[2].MP_Combat
+        local old=C.strides
+        C.strides=function() return true end
+        for _,name in ipairs({"Crawler","Vampire","Drunk","SatyrLancer","FishSwarmer","ZombieAssassin"}) do
+            local u={Name=name,MPGoing=1,MPWay={x=1,y=0}}
+            C.stride(u,{vx=1850,vy=0})
+            assert(not u.MPGoing and not u.MPWay,"walk carried through dash")
+            local x,y=C.ahead(u,{vx=1850,vy=0},-125,30)
+            assert(x==0 and y==30,"dash corrected backwards")
+        end
+        C.strides=old
+    end
+    do -- the next room or an unrelated replacement can reuse a summon ID
+        local p=peers[2]
+        local r,P,S=p.MP_Sync.room,p.MP_Patterns,p.MP_Sync
+        local entry={id=591,name="Crawler"}
+        local prior,host=S.vanish,S.hostInRoom
+        local removed=0
+        S.vanish=function() removed=removed+1 end
+        S.hostInRoom=function() return true end
+        r.burstPairs={["11.1"]=entry} r.burstPending=1 r.bossBursts={[11]={}}
+        p.ActiveEnemies[591]={Name="Crawler",ObjectId=591,MPSpawnKey="summon.12.1"}
+        P.extra(r,"11.1",entry)
+        run(1.6)
+        assert(removed==0,"cleanup removed a replacement enemy")
+        assert(r.burstPending==0,"stale entry left pending")
+        p.ActiveEnemies[591]=nil
+        S.vanish,S.hostInRoom=prior,host
+        r.bossBursts=nil
+    end
     -- a helper's hit that missed on another screen is made up for there, and one that only lands late counts once
     do local us={}
         for i,p in ipairs(peers) do local r=p.MP_Sync.room
@@ -490,6 +534,24 @@ for _,count in ipairs({2,3,4}) do
         lands(1,300) run(2) for i=1,#peers do assert(math.abs(us[i].Health-600)<1,"the late hit counted twice "..i.." "..us[i].Health) end
         run(3) lands(1,100) run(2) for i=1,#peers do assert(math.abs(us[i].Health-500)<1,"a later hit was forgiven "..i.." "..us[i].Health) end
         local u=us[1] peers[1].MP_Combat.aided(u,{AttackerTable={Name="Swab"}},u.Health+50,0) run(1) assert(math.abs(us[2].Health-500)<1,"not a helper")
+        -- A delayed hit absorbed by armor must not heal previously lost life.
+        u.Health,u.HealthBuffer=500,160
+        u.MPAidCredit={a=40/1200,at=peers[1].MP_Net.now()}
+        peers[1].MP_Combat.aided(u,her,500,200)
+        assert(u.Health==500 and u.HealthBuffer==200,"delayed armor damage turned into life")
+        u.HealthBuffer=nil
+        local other={AttackerTable={Name="Swab",MPReg=u.MPReg}}
+        u.Health=280
+        peers[1].MP_Combat.aided(u,other,500,0)
+        us[2].InvulnerableFlags={Generic=true}
+        run(1.5)
+        assert(us[2].Health>499,"collateral through protection")
+        us[2].InvulnerableFlags=nil
+        run(1)
+        for i,v in ipairs(us) do assert(math.abs(v.Health-280)<0.001,"collateral "..i.." "..v.Health) end
+        us[2].Health=60
+        peers[2].MP_Combat.aided(us[2],other,280,0)
+        assert(math.abs(us[2].Health-280)<0.001,"late explosion counted twice")
         for _,p in ipairs(peers) do local r=p.MP_Sync.room p.ActiveEnemies[595]=nil table.remove(r.units) r.byKey["aid#1"]=nil end
     end
     -- Nemesis' and Heracles' contests: the host keeps the score, whoever's copy beat whom
@@ -511,6 +573,18 @@ for _,count in ipairs({2,3,4}) do
         for i=2,#peers do beaten(i,{},p) end beaten(1,{},peers[1].ActiveEnemies[596]) run(0.5) all(1,3,"the last one of the fight")
         for i,p in ipairs(peers) do local c=p.CurrentRun.CurrentRoom c.ActiveEncounters,p.EncounterData,p.UpdateObjective,p._worldTime=table.unpack(keep[i],1,4) c.Encounters=nil p.ActiveEnemies[596]=nil p.MP_Sync.room.scores=nil end
     end
+    -- the host dropped out before he sent the fight, and this save hasn't unlocked the room's only one
+    for i,p in ipairs(peers) do local old={p.IsEncounterEligible,p.SetupEncounter,p.EncounterData,p.MP_Sync.route.runId}
+        p.EncounterData={Crawler={Name="Crawler"},Water={Name="Water"}} p.SetupEncounter=function(e) return {Name=e.Name,own=true} end
+        p.MP_Sync.route.runId=p.MP_Sync.route.runId or 1
+        local can={} p.IsEncounterEligible=function(_,_,e) return can[e.Name]==true end
+        local room={Name="G_MiniBoss02",LegalEncounters={"Crawler"}} local rolled=0
+        local function roll() rolled=rolled+1 return {Name="game"} end
+        local e=p.MP_Sync.chooseEncounter(roll,p.CurrentRun,room)
+        if i==1 then assert(e.Name=="game" and rolled==1,"the host's own choice is the game's") else assert(e.Name=="Crawler" and e.own and rolled==0,"no fight for the locked room") end
+        rolled=0 can.Crawler=true e=p.MP_Sync.chooseEncounter(roll,p.CurrentRun,room) assert(e.Name=="game" and rolled==1,"an unlocked fight is the game's choice")
+        can={Water=true} rolled=0 room.LegalEncounters={"Crawler","Water"} e=p.MP_Sync.chooseEncounter(roll,p.CurrentRun,room) assert(rolled==1,"another fight is unlocked")
+        p.IsEncounterEligible,p.SetupEncounter,p.EncounterData,p.MP_Sync.route.runId=table.unpack(old,1,4) end
     -- enemies that stand in the room from the start wake when the host's do
     do local g=peers[2] local W=g.MP_Sync local u={Name="SatyrSapper"} local old=W.remote[1]
         local function host(t) W.remote[1]={ir=true,fr=W.own.runTag(),dp=W.own.depth(),m=W.own.currentMap(),t=g.MP_Net.now()} for k,v in pairs(t) do W.remote[1][k]=v end end

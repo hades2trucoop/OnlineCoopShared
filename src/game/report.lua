@@ -120,24 +120,42 @@ local function settings()
 	return table.concat(out, " ")
 end
 
-function R.header()
+function R.header(last)
 	local S = MP_Sync
 	local role = net.role and (net.isHost() and "host" or "guest") or "not connected"
-	return { "Online Co-op Shared bug report",
+	return { last and "Online Co-op Shared bug report: the game before this one" or "Online Co-op Shared bug report",
 		("Version %s (protocol %s), %s, %s, %d player(s), slot %s"):format(tostring(net.MOD_VERSION), tostring(net.PROTOCOL), role,
 			net.viaSteam and "Steam" or "Direct IP", net.role and net.count() or 0, tostring(net.mySlot)),
-		"Room: " .. tostring(S and S.mapName) .. ", shared run: " .. tostring(S and S.route and S.route.runId ~= nil),
+		last and "(The line above is about now, the log below about the game before.)" or "Room: " .. tostring(S and S.mapName) .. ", shared run: " .. tostring(S and S.route and S.route.runId ~= nil),
 		"Settings: " .. settings(),
 		"Names, addresses and the Windows user name were taken out. Other mods may write things of their own: have a look before you share it.",
 		"What happened, and when? Write it here:", "", "", "----------------------------------------------------------------", "" }
 end
 
--- Started by the button; the work itself is done in R.step.
-function R.save()
+-- After a crash the log of that game is no longer the running one: the loader
+-- puts it into "backup" as month-day-year-hour-minute-second_LogOutput.log.
+local function before(root)
+	local list = {}
+	local ok, files = pcall(function() return rom.path.get_files(root .. "\\backup") end)
+	if not ok or not files then return end
+	for _, path in pairs(files) do
+		local mo, d, y, h, mi, s = tostring(path):match("(%d%d)%-(%d%d)%-(%d%d%d%d)%-(%d%d)%-(%d%d)%-(%d%d)_LogOutput%.log%d*$")
+		if mo then list[#list + 1] = { path = tostring(path), at = y .. mo .. d .. h .. mi .. s } end
+	end
+	table.sort(list, function(a, b) return a.at > b.at end)
+	for i = 1, math.min(#list, 5) do -- the newest one this mod was in
+		local text = read(list[i].path)
+		if text and text:find("[OnlineCoop]", 1, true) then return text end
+	end
+end
+
+-- Started by the buttons; the work itself is done in R.step.
+function R.save(last)
 	if R.job then return end
 	R.note, R.file = nil, nil
 	local root = folder()
 	if not root then R.note = "Couldn't find the mod manager's folder." return end
+	if last then R.job = { root = root, last = true, at = net.now() } return end
 	local mark = ("bug report %d-%d-%d"):format(os and os.time and os.time() or 0, math.floor(net.now() * 1000) % 100000000, net.mySlot or 0)
 	if MP_Sync and MP_Sync.logLine then MP_Sync.logLine(mark) end
 	R.job = { root = root, mark = mark, at = net.now() + 0.3 }
@@ -145,7 +163,7 @@ end
 
 local function finish(j)
 	local stamp = os and os.date and os.date("%Y%m%d-%H%M%S") or tostring(math.floor(net.now()))
-	local file = "OnlineCoop-BugReport-" .. stamp .. ".txt"
+	local file = "OnlineCoop-BugReport-" .. (j.last and "Last-" or "") .. stamp .. ".txt"
 	local text = table.concat(j.out, "\n") .. "\n"
 	local why
 	for _, dir in ipairs({ j.root, rom.paths and rom.paths.plugins_data and (tostring(rom.paths.plugins_data()):gsub("[\\/]+$", "")) }) do
@@ -170,11 +188,15 @@ end
 
 local function advance(j)
 	if not j.text then
+		if j.last then
+			j.text = before(j.root)
+			if not j.text then R.note, R.job = "No log of an earlier game was found.", nil return end
+		end
 		-- Never export a different instance's log. Probe small tails first.
 		local function marked(t)
 			return t and t:find("%[OnlineCoop%] " .. j.mark:gsub("%-", "%%-") .. "[\r\n]")
 		end
-		for i = 0, 7 do
+		for i = 0, j.text and -1 or 7 do
 			local path = j.root .. "\\LogOutput.log" .. (i == 0 and "" or tostring(i))
 			if marked(read(path, 131072)) then
 				local t = read(path)
@@ -195,7 +217,7 @@ local function advance(j)
 		if type(host) == "string" and #host > 2 then words[#words + 1] = host end
 		words[#words + 1] = env("COMPUTERNAME")
 		j.who = R.look(j.text, { users = { env("USERNAME") }, names = names, words = words })
-		j.out, j.pos = R.header(), 1
+		j.out, j.pos = R.header(j.last), 1
 		return
 	end
 	local stop = net.now() + R.BUDGET

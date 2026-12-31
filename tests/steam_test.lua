@@ -1470,6 +1470,12 @@ for _,count in ipairs({2,3,4}) do
         assert(hero.Health==25 and h.MP_Sync.route.rescueUsed)
         h.resumeTasks()
         assert(h.CheckLastStand(hero,{})==false,"second rescue")
+        do -- dead and home again, with an Arcana that would give a Death Defiance: a late hit does nothing
+            local has=h.HasLastStand h.HasLastStand=function() return true end
+            hero.IsDead,hero.LastStands=true,{}
+            assert(h.CheckLastStand(hero,{})==false,"last stand of the dead")
+            hero.IsDead=nil h.HasLastStand=has
+        end
         cut=2
         advance(90,true)
         assert(g.aiStarts==1)

@@ -72,6 +72,7 @@ function A.newMap()
 	A.spots, A.lying, A.drops = {}, {}, {}
 	A.scale = nil -- set again as she is placed on the new map
 	A.lit, A.shown = {}, {}
+	A.worn = {} -- the game puts them on again in every room
 	A.loaded, A.act = {}, nil
 	for name in pairs(A.GLOWS) do A.glowOn[name] = "?" end -- set anew on each map
 	A.shots, A.alive, A.recent, A.trash = {}, {}, {}, {}
@@ -495,6 +496,8 @@ end
 -- effects on an enemy or a spot.
 function A.effect(args, stop)
 	if A.replaying or type(args) ~= "table" or args.UseScreenLocation then return end
+	local me = hero()
+	if me and args.DestinationId == me.ObjectId then A.wears(args, stop) end
 	local h = online()
 	-- several can be stopped in one go: the moon over her head while a hex is
 	-- ready (SpellPresentation.lua:266) stayed with friends for good
@@ -765,17 +768,50 @@ end
 -- What of this player's lasts, told now and then: a friend's copy of a shot whose
 -- end never got through (a fall, a burst of effects) goes with the next word.
 A.LASTING = 1.5
+-- Effects she wears until something ends them. The game lights them again a
+-- moment after every room has loaded, before the others have a body for her, so
+-- they never saw the scythe's glow again (Thanatos at full Mortality).
+A.WORN = { ThanatosMaxMortalityFx = "FX_Standing_Add", HyperArmorLoop = "", AresMelBuff = "" }
+A.worn = {}
+function A.wears(args, stop)
+	local names = stop and type(args.Names) == "table" and args.Names or { args.Name }
+	for _, name in pairs(names) do if A.WORN[name] then A.worn[name] = not stop or nil end end
+end
+function A.wearNow(g, list)
+	g.worn = g.worn or {}
+	local on = {}
+	for name in list:gmatch("[%w_]+") do
+		if A.WORN[name] then
+			on[name] = true
+			if not g.worn[name] then
+				g.worn[name] = true
+				A.replay(CreateAnimation, { Name = name, DestinationId = g.id, Group = A.WORN[name] ~= "" and A.WORN[name] or nil })
+			end
+		end
+	end
+	for name in pairs(g.worn) do
+		if not on[name] then
+			g.worn[name] = nil
+			A.replay(StopAnimation, { Name = name, DestinationId = g.id, PreventChain = true })
+		end
+	end
+end
+
 function A.tellLasting(t)
 	if t < (A.lastingAt or 0) then return end
 	A.lastingAt = t + A.LASTING
 	local list = {}
 	for _, s in ipairs(A.alive) do if t - s.t > 1 and #list < 60 then list[#list + 1] = ("%d"):format(s.id) end end
-	net.sendEvent({ e = "lasting", m = MP_Sync.mapName, ids = table.concat(list, ",") })
+	local worn = {}
+	for name in pairs(A.worn) do worn[#worn + 1] = name end
+	table.sort(worn)
+	net.sendEvent({ e = "lasting", m = MP_Sync.mapName, ids = table.concat(list, ","), w = table.concat(worn, ",") })
 end
 
 function A.receiveLasting(from, m)
 	local g = friend(from, m)
 	if not g or type(m.ids) ~= "string" then return end
+	if type(m.w) == "string" and #m.w < 200 then A.wearNow(g, m.w) end
 	local on = {}
 	for id in m.ids:gmatch("%d+") do on[tonumber(id)] = true end
 	local ids, t = {}, now()
@@ -1438,6 +1474,11 @@ function A.receiveEffect(from, m)
 			end
 		end
 		return
+	end
+	if A.WORN[m.n] and not m.k and not m.ck and not m.x then
+		g.worn = g.worn or {}
+		if not m.s and g.worn[m.n] then return end -- has it already
+		g.worn[m.n] = not m.s or nil
 	end
 	if m.s then
 		if g.roomFx then g.roomFx[m.n]=nil end

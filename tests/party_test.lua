@@ -170,9 +170,19 @@ for _,count in ipairs({2,3,4}) do
     h.IsControlDown=oldDown
     h.MP_Party.pressToken=true run(0.6)
     assert(next(active) and g.MP_Party.down)
+    local deliver=h.MP_Party.receive
+    local lost=0
+    h.MP_Party.receive=function(from,m)
+        if m.e=="risen" and from==2 then lost=lost+1 return end
+        return deliver(from,m)
+    end
     h.MP_Party.pressToken=true run(0.6)
     assert(not next(active) and not h.MP_Party.useToken(2))
     run(0.5)
+    h.MP_Party.receive=deliver
+    assert(lost==1 and h.MP_Party.tokens()==1 and h.MP_Party.asked)
+    run(4)
+    assert(not h.MP_Party.asked and h.MP_Party.tokens()==0,"lost revive receipt")
     assert(not g.MP_Party.down and g.CurrentRun.Hero.Health==50 and g.CurrentRun.Hero.Mana==25 and h.MP_Party.tokens()==0)
     assert(not h.MP_Sync.remote[2].dn and g.locks[#g.locks]==1)
     do

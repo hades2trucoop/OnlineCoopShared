@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.9.79]
+
+Update the whole party. It still connects to 0.9.69 (protocol 627), but the fixes only work between players who have 0.9.79.
+
+New
+
+- "Save bug report of the last game" in the Online Co-op menu: after a crash, start the game again and it makes the same cleaned copy from the log of the game before.
+
+Bosses
+
+- While a boss waits for somebody still in a conversation, hits no longer put Daze and other curses on them.
+- Summoned helpers and Typhon's eggs are only removed when they really are the ones the others have beaten.
+
+Friends who join fights
+
+- Heracles starts from the same place on every screen, also when Athena is there.
+- Damage enemies do to each other is evened out separately from what Heracles, Icarus, Artemis and Nemesis do.
+
+Enemies
+
+- A mine is laid once for everyone, and fast dashes no longer keep the direction of the walk before.
+
+Players
+
+- The purple glow of the scythe (Aspect of Thanatos at full Mortality) shows for everyone in every room.
+- A revival whose confirmation got lost on the way is made up for by itself, without a second Revive Token.
+- The way out of the Crossroads no longer stays shut for a guest whose own vows limit Grasp, when the host's vows allow the Arcana the guest carries.
+- A Random Trial's loadout comes back after the save is loaded again.
+
+Crashes fixed
+
+- When the host dropped out just as the party went into a miniboss room, the game closed for a player whose own save hasn't unlocked that fight.
+- A hit that arrived after a player had fallen and was back in the Crossroads could close the game when the Arcana gave a Death Defiance.
+
 ## [0.9.69]
 
 Update the whole party. It still connects to 0.9.40 (protocol 627), but the fixes only work between players who have 0.9.69.

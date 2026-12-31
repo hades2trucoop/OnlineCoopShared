@@ -136,6 +136,18 @@ for _,route in ipairs({"Surface","Underworld"}) do
     p.CurrentHubRoom=nil p.CurrentRun.ActiveBounty=name
     p.MP_Trials.checkpoint()
     local saved=p.DeepCopyTable(p.CurrentRun)
+    local again=setup(2)
+    again.StoredGameStateInit({PrimaryWeaponName="BeforeReload"})
+    again.StoredGameState=nil
+    again.CurrentRun=again.DeepCopyTable(saved)
+    again.DeathAreaRoomTransition({Name="Hub_Main"})
+    assert(again.equipped=="Original" and again.restores==1,"first hub setup missed saved Trial kit")
+    -- the game's own way home asks for the stored loadout before the hub is set up
+    local home=setup(2)
+    home.StoredGameStateInit({PrimaryWeaponName="BeforeReload"}) home.StoredGameState=nil
+    home.CurrentRun=home.DeepCopyTable(saved)
+    home.RestorePackagedBountyGameState() home.SetupHeroObject({Name="Hub_PreRun"})
+    assert(home.equipped=="Original" and home.restores==1 and not home.StoredGameState and not home.CurrentRun.MPTrialKit,"the way home lost the Trial kit "..tostring(home.equipped).." "..tostring(home.StoredGameState).." "..tostring(home.CurrentRun.MPTrialKit))
     local q=setup(2)
     q.CurrentRun=saved q.MP_Trials.recover()
     q.DeathAreaRoomTransition({Name="Hub_Main"})

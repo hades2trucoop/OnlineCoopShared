@@ -59,7 +59,7 @@ The common ones are in the `Online Co-op` menu. All of them are in the mod's con
 - Chaos Trials: every player must have unlocked the Trial in their own save. Random Trials roll equipment separately and use the host's vows.
 - Small visual differences between players can happen, and a slow connection shows friends' attacks later.
 - The mod contains `CoopSteam.dll`, a small library made for this mod. It connects the mod to Steam's lobbies, invites and messages. It is not made by Valve and not signed. Its [source code](https://github.com/hades2trucoop/OnlineCoopShared/tree/main/native) is public.
-- To report a problem, attach `LogOutput.log` from the profile's `ReturnOfModding` folder. Look through it first: it can contain your Windows user name and player names.
+- To report a problem, open the `Online Co-op` menu and choose `Save bug report`. After a crash, start the game again and choose `Save bug report of the last game`. The file is saved in the profile's `ReturnOfModding` folder, without your Windows user name, player names, addresses and IDs. Other mods may write things of their own, so have a look before you share it.
 
 ## AI Usage Disclaimer
 

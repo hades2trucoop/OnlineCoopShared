@@ -57,6 +57,7 @@ function E.receive(_, m)
 	local u = room.byLid[m.l] or (m.sk and room.byKey[m.sk])
 	if not u or u.Name ~= m.n or not L().alive(u) or not u.ActivationFinished then return end
 	if ActiveEnemies and ActiveEnemies[u.ObjectId] ~= u then return end
+	if S().bossWaits(u) then return end
 	local data = {}
 	if STAGGER[m.fx] then
 		if not staggers(m.fx, u) then return end
@@ -350,7 +351,7 @@ function E.receiveFuse(_, m)
 		room.fuseDue = room.fuseDue or {}
 		room.fuseDue[m.k] = clock()
 	end
-	if not u or u.FuseActivated then return end
+	if not u or u.FuseActivated or u.MPFuse then return end
 	if TRAPS[u.Name] and not u.AIThreadName then
 		local room = MP_Sync.room
 		room.fuseDue = room.fuseDue or {}
@@ -393,7 +394,8 @@ function E.receiveTrap(from, m)
 	if from ~= 1 or net.isHost() or not shared() or m.rk ~= room.key or not TRAPS[m.n] or type(m.k) ~= "string" or #m.k > 8
 		or type(m.x) ~= "number" or type(m.y) ~= "number" or not (math.abs(m.x) < 100000 and math.abs(m.y) < 100000) then return end
 	room.trapTheirs = room.trapTheirs or {}
-	if #room.trapTheirs >= 60 then return end
+	if #room.trapTheirs >= 60 or room.traps and room.traps[m.k] then return end
+	for _, pending in ipairs(room.trapTheirs) do if pending.k == m.k then return end end
 	table.insert(room.trapTheirs, { k = m.k, n = m.n, x = m.x, y = m.y, t = clock() })
 	E.matchTraps(room)
 end
@@ -405,7 +407,8 @@ function E.lightDue(room, u)
 	if not at or clock() - at > 3 then return end
 	room.fuseDue[k] = nil
 	thread(function()
-		for _ = 1, 20 do
+		for _ = 1, 150 do
+			if MP_Sync.room ~= room or u.IsDead or u.FuseActivated or clock()-at>3 or byName(k,u.Name)~=u then return end
 			if u.AIThreadName then break end
 			wait(0.02)
 		end
@@ -737,7 +740,36 @@ end
 
 E.events = { glow = E.receiveGlow, mend = E.receiveMend, bump = E.receiveBump, oil = E.receiveOil, lash = E.receiveLash, lift = E.receiveLift, spring = E.receiveSpring, broke = E.receiveBroke, cover = E.receiveCover, effect = E.receive, fix = E.receiveFix, fuse = E.receiveFuse, trap = E.receiveTrap }
 
+-- A boss that waits for somebody still in a conversation takes no damage
+-- (sync's bossWaits). The curse on such a hit stuck all the same, was drawn on
+-- the boss and told to the others. It comes off again before anything of it shows.
+function E.held(u, args)
+	if type(u) ~= "table" or type(args) ~= "table" or type(args.EffectName) ~= "string" or not u.MPReg then return end
+	local name, a = args.EffectName, args.AttackerTable
+	if u.MPFxHeld then u.MPFxHeld[name] = nil end
+	if a == u or type(a) == "table" and a ~= CurrentRun.Hero and a ~= (MapState and MapState.FamiliarUnit) and not a.IsAlly and not a.Charmed then return end
+	if a == nil and not E.canShare(name) then
+		-- (the raven's mark names nobody)
+		local ours, id, pet = false, args.AttackerId, MapState and MapState.FamiliarUnit
+		for _, g in ipairs(GLOWS) do if g[2] == name then ours = true end end
+		if id and (id == CurrentRun.Hero.ObjectId or pet and id == pet.ObjectId) then ours = true end
+		if not ours then return end
+	end
+	if u.ActiveEffects and u.ActiveEffects[name] then return end -- on her since before the wait
+	if not S().bossWaits(u) then return end
+	u.MPFxHeld = u.MPFxHeld or {}
+	u.MPFxHeld[name] = true
+	if type(ClearEffect) == "function" then ClearEffect({ Id = u.ObjectId, Name = name }) end
+	return true
+end
+
 function E.install(hook)
+	if type(game.EffectClear) == "function" then hook("EffectClear", function(base, u, args, ...)
+		-- it was never put on for the game's scripts, so there is nothing to undo
+		local name = type(args) == "table" and args.EffectName
+		if name and type(u) == "table" and u.MPFxHeld and u.MPFxHeld[name] then u.MPFxHeld[name] = nil return end
+		return base(u, args, ...)
+	end) end
     for _, name in ipairs({ "CalculateDamageMultipliers", "CalculateCritChance", "CalculateDoubleDamageChance" }) do
         if type(game[name]) == "function" then hook(name, E.partyDamage) end
     end
@@ -813,6 +845,7 @@ function E.install(hook)
 		local name = type(args) == "table" and args.EffectName
 		local theirs = type(victim) == "table" and name and victim.MPFxIn and victim.MPFxIn[name]
 			and clock() - victim.MPFxIn[name] < (STAGGER[name] and 0.15 or 1.5)
+		if S().guard("heldCurse", E.held, victim, args) then return end
 		if not theirs then
 			S().guard("shareEffect", E.applied, victim, args)
 			return base(victim, args, ...)

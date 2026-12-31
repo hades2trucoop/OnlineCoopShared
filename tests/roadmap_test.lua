@@ -173,6 +173,20 @@ for _,drop in ipairs({0,0.2}) do for _,count in ipairs({2,3,4}) do
         assert(p.procs==(i==2 and 3 or 0))
         assert(#p.CurrentRun.Hero.HeroTraitValuesCache.OnEffectApplyFunction==1)
     end
+    -- a boss who waits for somebody in a conversation: the curse comes off at once, nobody else gets it, nothing is undone twice
+    do local waits=true local off,undone,was={},0,{} for i,p in ipairs(peers) do was[i]=p.MP_Sync.bossWaits p.MP_Sync.bossWaits=function() return waits end p.effects={} p.unit.MPFxOut,p.unit.MPFxIn=nil,nil end
+        g.ClearEffect=function(a) off[#off+1]=a.Name end
+        g.EffectApply(g.unit,{EffectName="WeakPrimary",AttackerTable=g.CurrentRun.Hero,Duration=8,Modifier=0.6}) run(1)
+        for i,p in ipairs(peers) do assert(#p.effects==0,"a waiting boss was cursed "..i) end
+        assert(off[1]=="WeakPrimary" and #off==1 and g.unit.MPFxHeld.WeakPrimary)
+        g.EffectApply(g.unit,{EffectName="RavenFamiliarMark"}) assert(#g.effects==0 and off[2]=="RavenFamiliarMark","the raven's mark") off[2]=nil
+        g.EffectApply(g.unit,{EffectName="Unknown"}) assert(#g.effects==1,"nobody's effect") g.effects={}
+        -- the boss's own, and one that was on her before the wait
+        g.EffectApply(g.unit,{EffectName="Shell",AttackerTable=g.unit}) assert(#g.effects==1,"the boss's own effect")
+        g.unit.ActiveEffects={BurnEffect=1} g.EffectApply(g.unit,{EffectName="BurnEffect",AttackerTable=g.CurrentRun.Hero}) assert(#g.effects==2 and #off==1,"an older curse") g.unit.ActiveEffects=nil
+        waits=false g.EffectApply(g.unit,{EffectName="WeakPrimary",AttackerTable=g.CurrentRun.Hero,Duration=8,Modifier=0.6}) run(1)
+        assert(#g.effects==3 and not g.unit.MPFxHeld.WeakPrimary) for i,p in ipairs(peers) do if i~=2 then assert(#p.effects==1,"after the wait "..i) end end
+        for i,p in ipairs(peers) do p.MP_Sync.bossWaits=was[i] end g.ClearEffect=nil end
     -- the stagger of a hit: once for everyone, not for bosses or through armor, no echo
     for _,p in ipairs(peers) do p.EffectData.OnHitStun={StunAnimationType="Default"} p.effects={} p.lastApplied=nil end
     g.EffectApply(g.unit,{EffectName="OnHitStun",AttackerTable=g.CurrentRun.Hero,Duration=0.4}) run(0.1)
@@ -217,6 +231,22 @@ for _,drop in ipairs({0,0.2}) do for _,count in ipairs({2,3,4}) do
             p.MP_Effects.trap(p.mine) end
         run(1)
         for i,p in ipairs(peers) do assert(p.mine.MPTrap=="1" and where[i].X==100,"mine "..i.." "..tostring(p.mine.MPTrap).." "..where[i].X) end
+        do
+            local r=g.MP_Sync.room
+            local m={rk=r.key,n="BloodMine",k="1",x=100,y=50}
+            g.MP_Effects.receiveTrap(1,m)
+            assert(#(r.trapTheirs or {})==0,"duplicate mine queued")
+            local lit=0
+            local old=g.ActivateFuse
+            g.ActivateFuse=function(u) lit=lit+1 old(u) end
+            g.MP_Effects.receiveFuse(1,{rk=r.key,n=m.n,k="t1"})
+            run(0.55)
+            g.mine.AIThreadName="x"
+            run(0.4)
+            assert(lit==1,"delayed fuse lost")
+            g.ActivateFuse=old
+            g.mine.FuseActivated=nil
+        end
         for _,p in ipairs(peers) do p.mine.AIThreadName="x" end g.MP_Effects.fuse(g.mine) run(1) assert(h.mine.FuseActivated,"fuse not shared")
         -- one that goes off the moment it lands, before it is paired with the host's
         for i,p in ipairs(peers) do p.mine={Name="BloodMine",ObjectId=2000950+i} p.ActiveEnemies[p.mine.ObjectId]=p.mine where[i]={X=100*i,Y=50} end

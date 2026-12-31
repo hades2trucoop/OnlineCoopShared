@@ -995,6 +995,29 @@ do
     h.MP_Avatar.spots={[9500]="CastDecal"} local stopped h.StopAnimation=function(a) if a.DestinationId==9500 then stopped=a.Name end end
     h.MP_Avatar.clearSpot(9500) assert(stopped=="CastDecal" and not h.MP_Avatar.spots[9500],"the effect outlived its spot")
 end
+-- what a friend wears (the scythe's glow at full Mortality) shows on every new body, once, until it ends
+do
+    local h,g=meet(run(3,"F_Combat08"),run(1,"F_Combat01"))
+    h.CurrentRun.CurrentRoom.Encounter.Completed=true step(200) together(h,g,3)
+    local fx="ThanatosMaxMortalityFx" local body=h.MP_Sync.ghosts[2] assert(body)
+    local on,off=0,0
+    local ca,sa=h.CreateAnimation,h.StopAnimation
+    h.CreateAnimation=function(a) if a.Name==fx and a.DestinationId==body.id then on=on+1 end return ca and ca(a) end
+    h.StopAnimation=function(a) if a.Name==fx and a.DestinationId==body.id then off=off+1 end return sa and sa(a) end
+    local map=h.MP_Sync.mapName
+    h.MP_Avatar.receiveLasting(2,{m=map,ids="",w=fx}) h.MP_Avatar.receiveLasting(2,{m=map,ids="",w=fx})
+    h.MP_Avatar.receiveEffect(2,{m=map,n=fx})
+    assert(on==1,"glow lit "..on.." times")
+    h.MP_Avatar.receiveLasting(2,{m=map,ids="",w=""}) assert(off==1,"glow stayed "..off.." "..tostring(body.worn and body.worn[fx]))
+    h.MP_Avatar.receiveLasting(2,{m=map,ids="",w="SomethingElse"}) assert(on==1)
+    h.MP_Avatar.receiveLasting(2,{m=map,ids="",w=fx}) assert(on==2)
+    h.MP_Avatar.receiveEffect(2,{m=map,n=fx,s=true}) h.MP_Avatar.receiveLasting(2,{m=map,ids="",w=""}) assert(off==2,"stopped "..off)
+    -- its owner keeps count of what the game puts on and takes off
+    local me=g.CurrentRun.Hero.ObjectId
+    g.MP_Avatar.effect({Name=fx,DestinationId=me}) assert(g.MP_Avatar.worn[fx])
+    g.MP_Avatar.effect({Name=fx,DestinationId=me},true) assert(not g.MP_Avatar.worn[fx],"still worn")
+    g.MP_Avatar.effect({Name=fx,DestinationId=me}) g.MP_Avatar.newMap() assert(not g.MP_Avatar.worn[fx],"carried to the next map")
+end
 -- names in full, without dots
 do
     local h=meet(run(3,"F_Combat08"),run(1,"F_Combat01"))

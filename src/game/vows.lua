@@ -49,6 +49,22 @@ function V.block(spec)
         return "The host's vow limits Grasp to " .. percent .. "% - adjust your Arcana"
     end
 end
+-- The hub assigns its locked-door callback before the host selects a run.
+-- Only a normal run door locked by the guest's *personal* Grasp vow can
+-- delegate back to the game's regular start gate. Keep story gates intact.
+function V.tryDoor(base,door,args,...)
+    local spec=MP_Sync.followingVows and MP_Sync.followingVows()
+    local id=door and door.ObjectId
+    local hub=HubRoomData and HubRoomData.Hub_PreRun
+    local def=hub and hub.ObstacleData and hub.ObstacleData[id]
+    if spec and not spec.tb and CurrentHubRoom and CurrentHubRoom.Name=="Hub_PreRun"
+        and def and def.OnUsedFunctionName=="UseEscapeDoor" and not door.BlockedByNarrative
+        and door.OnUsedFunctionName=="LimitGraspShrineUpgradeEscapeDoorClosed"
+        and known() and V.read(spec) and not V.block(spec) and UseEscapeDoor then
+        return UseEscapeDoor(door,args,...)
+    end
+    return base(door,args,...)
+end
 local function allowed(fear)
     if fear == 0 then return true end
     if not NamedRequirementsData or not NamedRequirementsData.ShrineUnlocked then return false end
@@ -216,6 +232,7 @@ function V.install(hook)
             return base(...)
         end)
     end
+    wrap("LimitGraspShrineUpgradeEscapeDoorClosed",V.tryDoor)
     wrap("SetupHeroObject",function(base,room,...)
         if CurrentHubRoom and room==CurrentHubRoom then V.release() end
         return base(room,...)

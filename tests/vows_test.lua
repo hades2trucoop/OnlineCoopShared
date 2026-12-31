@@ -26,6 +26,26 @@ local spec={vows=V.encode(ShrineUpgradeOrder,MetaUpgradeData,src)}
 assert(V.block(spec))
 GameState.MetaUpgradeCostCache=18 assert(not V.block(spec))
 assert(V.block({vows="broken"}))
+do
+    local zero={vows=V.encode(ShrineUpgradeOrder,MetaUpgradeData,{})}
+    local door={ObjectId=420947,OnUsedFunctionName="LimitGraspShrineUpgradeEscapeDoorClosed"}
+    local function locked() return "locked" end
+    CurrentHubRoom={Name="Hub_PreRun"}
+    HubRoomData={Hub_PreRun={ObstacleData={[420947]={OnUsedFunctionName="UseEscapeDoor"}}}}
+    GameState.MetaUpgradeCostCache=29
+    UseEscapeDoor=function() return "open" end
+    MP_Sync.followingVows=function() return zero end
+    assert(V.tryDoor(locked,door,{})=="open")
+    door.BlockedByNarrative=true
+    assert(V.tryDoor(locked,door,{})=="locked")
+    door.BlockedByNarrative=nil
+    MP_Sync.followingVows=function() return spec end
+    assert(V.tryDoor(locked,door,{})=="locked")
+    MP_Sync.followingVows=nil
+    assert(V.tryDoor(locked,door,{})=="locked")
+    GameState.MetaUpgradeCostCache=18
+    CurrentHubRoom=nil
+end
 for _,allow in ipairs({false,true}) do
     unlocked=allow CurrentHubRoom=nil CurrentRun={ShrineUpgradesDisabled={}}
     V.begin(spec) CurrentRun={} RunStateInit()

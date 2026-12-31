@@ -340,9 +340,12 @@ function P.extra(r,k,entry)
     thread(function()
         local start=now()
         while now()-start<1.2 do wait(0.1) end
-        local u=ActiveEnemies[entry.id]
-        if r~=MP_Sync.room or r.burstPairs[k]~=entry or not u or u.IsDead or not MP_Sync.hostInRoom() then return end
+        if r~=MP_Sync.room or r.burstPairs[k]~=entry then return end
         r.burstPairs[k]=nil r.burstPending=r.burstPending-1
+        local u=ActiveEnemies and ActiveEnemies[entry.id]
+        local pending=r.summonKeys and r.summonKeys[entry.id]
+        local key=u and (u.MPSpawnKey or not u.MPReg and pending and pending.key)
+        if not u or u.IsDead or u.Name~=entry.name or key~="summon."..k or not MP_Sync.hostInRoom() then return end
         MP_Sync.vanish(u)
     end)
 end
@@ -381,9 +384,12 @@ function P.unhatched(r,k,entry)
     thread(function()
         local start=now()
         while now()-start<2 do wait(0.1) end
-        local u=ActiveEnemies[entry.id]
-        if r~=MP_Sync.room or r.burstPairs[k]~=entry or not u or u.IsDead or not MP_Sync.hostInRoom() then return end
+        if r~=MP_Sync.room or r.burstPairs[k]~=entry then return end
         r.burstPairs[k]=nil r.burstPending=r.burstPending-1
+        local u=ActiveEnemies and ActiveEnemies[entry.id]
+        local pending=r.summonKeys and r.summonKeys[entry.id]
+        local key=u and (u.MPSpawnKey or not u.MPReg and pending and pending.key)
+        if not u or u.IsDead or u.Name~=entry.name or key~="summon."..k or not MP_Sync.hostInRoom() then return end
         MP_Sync.vanish(u)
     end)
 end
@@ -503,23 +509,32 @@ end
 
 -- Athena comes down beside "the player": each game took its own, and she stood
 -- somewhere else on every screen. She lands where the host's does.
+-- Heracles and his introductory target use the same spawn. Keep a separate
+-- position per helper so an Athena arrival cannot supply his destination.
+local function landingField(name)
+    if name=="NPC_Athena_01" then return "landing" end
+    if name=="NPC_Heracles_01" then return "heraclesLanding" end
+end
 function P.landing(base,room,unit,...)
     local r=MP_Sync.room
-    if type(unit)~="table" or unit.Name~="NPC_Athena_01" or not r.key or not MP_Sync.route.runId or not net.isActive() then return base(room,unit,...) end
+    local field=type(unit)=="table" and landingField(unit.Name)
+    if not field or not r.key or not MP_Sync.route.runId or not net.isActive() then return base(room,unit,...) end
     if net.isHost() then
         local id=base(room,unit,...)
-        if id then net.sendEvent({e="landing",rk=r.key,id=id}) end
+        if id then net.sendEvent({e="landing",rk=r.key,id=id,n=unit.Name}) end
         return id
     end
     local co,main=coroutine.running()
     local deadline=now()+1
-    while co and not main and not r.landing and now()<deadline and MP_Sync.hostInRoom() do wait(0.03) end
-    if r.landing and IdExists({Id=r.landing}) then return r.landing end
+    while co and not main and not r[field] and now()<deadline and MP_Sync.room==r and MP_Sync.hostInRoom() do wait(0.03) end
+    if MP_Sync.room==r and r[field] and IdExists({Id=r[field]}) then return r[field] end
     return base(room,unit,...)
 end
 function P.receiveLanding(from,m)
     local r=MP_Sync.room
-    if from==1 and not net.isHost() and m.rk==r.key and type(m.id)=="number" and m.id<1000000 then r.landing=m.id end
+    local field=landingField(m.n or "NPC_Athena_01")
+    if field and from==1 and not net.isHost() and m.rk==r.key and type(m.id)=="number"
+        and m.id>0 and m.id<1000000 and m.id%1==0 then r[field]=m.id end
 end
 
 -- Typhon's tail comes down a second time once it has caught up with its target,
@@ -647,7 +662,11 @@ local function placed(scope,a,id)
         local entry={id=id,name=a.Name,time=now()}
         if r.lateMade and r.lateMade[k] then -- made for the host's already
             r.summonKeys[id]=nil
-            thread(function() wait(0.1) if ActiveEnemies[id] then MP_Sync.vanish(ActiveEnemies[id]) end end)
+            thread(function()
+                wait(0.1)
+                local u=ActiveEnemies and ActiveEnemies[id]
+                if r==MP_Sync.room and u and u.Name==entry.name and not u.MPSpawnKey and not u.IsDead then MP_Sync.vanish(u) end
+            end)
             return
         end
         match(scope.room,k,entry)

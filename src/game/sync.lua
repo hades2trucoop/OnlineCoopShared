@@ -2573,6 +2573,7 @@ local function invulnerable(unit)
 	return (type(f) == "table" and next(f) ~= nil)
 		or (type(unit.PersistentInvulnerableFlags) == "table" and next(unit.PersistentInvulnerableFlags) ~= nil)
 end
+Sync.isProtected = invulnerable
 
 -- A boss doesn't change stage in the same moment everywhere. Whoever was through
 -- with it first and struck him again struck in vain for the others, whose copy
@@ -4196,6 +4197,29 @@ function Sync.awaitPlan(seed)
 	end
 end
 
+-- A guest can be in a room of the host's whose only fight his own save hasn't
+-- unlocked (the Crawler's needs the other miniboss beaten). When the host
+-- drops out before he has sent his choice, the game finds no fight at all and
+-- stops with an error (RunLogic.lua:1079). Take the room's own fight then.
+function Sync.lockedEncounter(currentRun, room, args)
+	if Net.isHost() or not Sync.route.runId or type(room) ~= "table" or not EncounterData or not IsEncounterEligible
+		or ForceNextEncounter ~= nil or currentRun and currentRun.ForceNextEncounterData ~= nil then return end
+	local list = type(args) == "table" and args.LegalEncounters or room.LegalEncounters
+	if type(list) ~= "table" then return end
+	local first
+	for _, name in ipairs(list) do
+		local data = EncounterData[name]
+		if data then
+			local ok, can = pcall(IsEncounterEligible, currentRun, room, data, args or {})
+			if not ok or can then return end
+			first = first or data
+		end
+	end
+	if not first then return end
+	logLine("Room " .. tostring(room.Name) .. ": no word from the host and this save hasn't unlocked its fight; taking " .. tostring(first.Name))
+	return SetupEncounter(first, room)
+end
+
 -- ChooseEncounter (RunLogic.lua:1022) for the room behind the door being
 -- used: the host sends what it chose, a client takes the host's. A room with
 -- several encounters (MultipleEncountersData) rolls its own in every world.
@@ -4234,6 +4258,8 @@ function Sync.chooseEncounter(base, currentRun, room, args, ...)
 			logLine("could not set up " .. playerName(1) .. "'s encounter " .. tostring(spec.en) .. "; this room rolls its own")
 		end
 	end
+	local own = guard("lockedEncounter", Sync.lockedEncounter, currentRun, room, args)
+	if own then return own end
 	Sync.encGen = Sync.encGen + 1
 	local res = table.pack(pcall(base, currentRun, room, args, ...))
 	Sync.encGen = Sync.encGen - 1
@@ -4320,6 +4346,12 @@ end
 local function followHostStart()
 	local hr = Sync.hostRoute
 	return cfg().FollowHostRoute ~= false and hr.start ~= nil and hostOnRun(hr.runId)
+end
+
+function Sync.followingVows()
+    if Net.isActive() and not Net.isHost() and followHostStart() and not Sync.dreamBlock() then
+        return Sync.hostRoute.start
+    end
 end
 
 function Sync.chooseStartingRoom(base, ...)
@@ -4850,7 +4882,7 @@ local function handleEvent(from, msg)
 		Sync.onResume(from, msg)
 	elseif e == "resumeGo" then
 		Sync.onResumeGo(from, msg)
-	elseif e == "down" or e == "revive" or e == "reviveReply" or e == "risen" then
+	elseif e == "down" or e == "revive" or e == "reviveCheck" or e == "reviveReceipt" or e == "reviveReply" or e == "risen" then
 		MP_Party.receive(from, msg)
 	elseif e == "dead" then
 		Sync.mates[from] = nil
@@ -7326,6 +7358,10 @@ function Sync.installHooks()
         return base(u, ...)
     end)
     hook("CheckLastStand", function(base, victim, args, ...)
+        -- With a Last Stand Arcana the game counts one for a player who is already dead,
+        -- then finds none and ends itself. A late hit back in the Crossroads does nothing.
+        if type(victim) == "table" and victim == (CurrentRun and CurrentRun.Hero) and victim.IsDead
+            and next(victim.LastStands or {}) == nil and not SessionMapState.InfiniteDeathDefiance then return false end
         if cfg().PartyRescue and victim == (CurrentRun and CurrentRun.Hero) and inRun() and args
             and Net.isActive() and Sync.route.runId and not Sync.route.rescueUsed
             and not SessionMapState.InfiniteDeathDefiance and not HasLastStand(victim)

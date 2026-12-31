@@ -50,5 +50,17 @@ files_={} R.save() for i=1,8 do clock=clock+1 R.step() end assert(not R.job and 
 files_[base]="x" local look=R.look
 R.save() files_[base]="[OnlineCoop] "..lines[#lines].."\n" R.look=function() error("broken") end clock=clock+1 R.step()
 assert(not R.job and not R.file and R.note=="Couldn't save the report.",tostring(R.note)) R.look=look
+-- the game before this one: the newest log this mod was in, with its players' names out
+do
+  local b="C:\\Users\\Anna Smith\\AppData\\r2\\ReturnOfModding\\backup\\" local n=#made
+  local all={b.."12-31-2026-23-00-00_LogOutput.log",b.."01-02-2027-10-00-00_LogOutput.log",b.."01-02-2027-09-00-00_LogOutput.log",b.."notes.txt"}
+  rom.path={get_files=function(d) assert(d.."\\"==b,d) return all end}
+  files_={[all[1]]="old [OnlineCoop] x\n",[all[2]]="without the mod\n",[all[3]]="[OnlineCoop] net: player name <Bertha>\n[OnlineCoop] Bertha fell, crash\n"}
+  R.save(true) for i=1,8 do clock=clock+1 R.step() end
+  assert(#made==n+1 and not R.job,tostring(R.note)) local f,t=made[#made][1],made[#made][2]
+  assert(f:find("BugReport%-Last%-2027") and t:find("PLAYER1 fell, crash",1,true) and not t:find("Bertha") and not t:find("without the mod") and not t:find("Room:"),t)
+  files_={} R.save(true) R.step() assert(not R.job and R.note:find("No log"),tostring(R.note))
+  rom.path=nil R.save(true) R.step() assert(not R.job and R.note:find("No log"))
+end
 io,os=realio,realos
 print("bug report passed")

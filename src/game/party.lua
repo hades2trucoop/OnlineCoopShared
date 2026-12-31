@@ -407,7 +407,13 @@ function P.tick()
     if P.asked and (not CurrentRun or P.asked.owner ~= CurrentRun or
         t - P.asked.t > 30 and not P.asked.accepted or
         t - P.asked.t > 90) then P.asked = nil end
-	S().guard("revivePicker",P.choiceTick)
+	-- Ask only for a receipt. Never replay the revival itself after a disconnect.
+    local q=P.asked
+    if q and q.seq and t-q.t>=3 and t>=(q.checkAt or 0) and shared() then
+        q.checkAt=t+3
+        L().send({e="reviveCheck",run=L().runTag(),to=q.slot,request=q.seq})
+    end
+    S().guard("revivePicker",P.choiceTick)
 	S().guard("dimmedToken",P.tokenTick)
 	local d = P.down
 	if not d then
@@ -452,6 +458,10 @@ function P.tick()
 	if d.revive and not room.Leaving and not L().settingUp() then
 		local from = d.revive
 		P.rise(from)
+        if d.request then
+            if not P.receipts or P.receipts.owner~=CurrentRun then P.receipts={owner=CurrentRun} end
+            P.receipts[from]=d.request
+        end
 		L().send({ e = "risen", run = L().runTag(), by = from, request = d.request })
 		S().notify("Revived by " .. L().playerName(from))
 		return
@@ -485,6 +495,13 @@ function P.useToken(to)
 	return true
 end
 
+function P.finishRevival(from)
+    CurrentRun.MPTokens = math.max(0, P.tokens() - 1)
+    P.asked = nil
+    MP_Stats.add("revives", 1)
+    S().notify("You revived " .. L().playerName(from))
+end
+
 function P.receive(from, m)
 	if m.run ~= L().runTag() then return end
 	local r = S().remote[from]
@@ -492,6 +509,14 @@ function P.receive(from, m)
 		P.fellAt[from] = clock()
 		if r then r.dn = true end
 		S().notify(L().playerName(from) .. " has fallen" .. (P.tokens() > 0 and ". You have a revive token" or ""))
+    elseif m.e=="reviveCheck" and m.to==L().me() and m.request then
+        if P.receipts and P.receipts.owner==CurrentRun and P.receipts[from]==m.request then
+            L().send({e="reviveReceipt",run=m.run,to=from,request=m.request})
+        end
+    elseif m.e=="reviveReceipt" and m.to==L().me() and m.request then
+        if P.asked and P.asked.owner==CurrentRun and P.asked.slot==from and P.asked.seq==m.request then
+            P.finishRevival(from)
+        end
 	elseif m.e == "revive" and m.to == L().me() then
 		if P.down and not P.down.revive then
             P.down.revive, P.down.request = from, m.request
@@ -508,10 +533,7 @@ function P.receive(from, m)
 		P.fellAt[from] = nil
 		local mine = P.asked and P.asked.owner==CurrentRun and P.asked.slot==from
         if m.by == L().me() and mine and (not m.request or P.asked.seq==m.request) then
-			CurrentRun.MPTokens = math.max(0, P.tokens() - 1)
-			P.asked = nil
-			MP_Stats.add("revives", 1)
-			S().notify("You revived " .. L().playerName(from))
+            P.finishRevival(from)
 		else
 			if mine and m.by ~= L().me() then P.asked=nil end
             S().notify(L().playerName(from) .. " is back")
