@@ -8,6 +8,13 @@ Experimental, unofficial fan mod. Windows, Steam version of the game.
 
 ## Features
 
+**A co-op menu in the game**
+
+- Host, invite Steam friends, answer invites and see who is in the party, in a menu in the game's own look. It opens with one key in the Crossroads and from the boon screen during a run.
+- An invite shows as a small card in the game, with Accept and Decline.
+- The mod's settings are in the same menu.
+- A player with another version of the mod is told which one to get.
+
 **One fight for everyone**
 
 - Enemies, bosses and their attacks are the same on every screen. Every player's hits count, and health stays in step.
@@ -20,13 +27,13 @@ Experimental, unofficial fan mod. Windows, Steam version of the game.
 
 - Everyone has their own boons, rewards and shops.
 - Everyone votes on the next door. The most votes win, a tie is drawn by lot. The host can change that rule.
-- See your friends' builds in your boon list, and the party's results after the run.
+- See your friends' boons and arcana in your boon screen, and the party's results after the run.
 
 **Nobody is out for good**
 
 - If you fall, you watch the others. A Revive Token from Charon's shop brings a fallen friend back.
 - If your connection drops, the mod reconnects you to the run.
-- Shared runs can be continued another day.
+- Shared runs can be continued another day. A waiting screen shows who is ready and who is still missing, and a different player can host than last time.
 
 **Both routes, special rooms included**
 
