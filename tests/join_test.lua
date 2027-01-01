@@ -440,16 +440,86 @@ do
     for _,p in ipairs({g,b}) do assert(p.MP_Net.join("10.0.0.1",27777,"Guest")) end
     step(70)
     for _,p in ipairs(peers) do assert(p.MP_Net.count()==3) end
-    for _,actor in ipairs({h,g}) do
-        actor.UseDreamRunDoor({ObjectId=83},{IsDreamRun=true})
-        assert(not actor.dreams and actor.enabledDoor==83,"shared Dream door was allowed")
-        step(110)
-        for _,p in ipairs(peers) do
-            assert(table.concat(p.MP_Sync.log," "):find("Dream runs"),"missing party Dream notice")
-            p.MP_Sync.log={}
+    g.UseDreamRunDoor({ObjectId=83},{})
+    assert(not g.dreams and g.enabledDoor==83,"guest raced host")
+    assert(h.UseDreamRunDoor({},42)==42 and h.dreams==1)
+    local S=h.MP_Sync
+    local r={CurrentRoom={Name="Dream_Intro"}}
+    assert(not S.applyDream(r,"N") and not S.applyDream(r,"Z"))
+    local prev={dr=true,path="HN"}
+    assert(not S.acceptDreamStart(prev,{dr=true,path="H"}))
+    assert(not S.acceptDreamStart(prev,{dr=true,path="HFP"}))
+    assert(not S.acceptDreamStart(prev,{}))
+    assert(S.acceptDreamStart(prev,{dr=true,path="HNF"}))
+    assert(S.acceptDreamStart(prev,prev))
+    assert(not S.applyDream(r,"HNN") and not S.applyDream(r,"GHGO") and not S.applyDream(r,{}))
+    assert(S.applyDream(r,"H") and #r.DreamBiomePool==7)
+    r.CurrentRoom={Name="Dream_PostBoss01"}
+    assert(not S.applyDream(r,"HH") and not S.applyDream(r,"GI"))
+    assert(S.applyDream(r,"HN") and #r.DreamBiomePool==6 and r.CurrentRoom.NextRoomSet[1]=="N")
+    r.CurrentRoom={Name="Dream_PostBoss02"}
+    assert(S.applyDream(r,"HNF") and #r.DreamBiomePool==5)
+    r.CurrentRoom={Name="Dream_PostBoss03"}
+    assert(S.applyDream(r,"HNFQ") and #r.DreamBiomePool==4)
+    for _,p in ipairs(peers) do
+        p.CurrentHubRoom=nil
+        p.CurrentRun.IsDreamRun=true
+        p.CurrentRun.MPDreamParty=true
+        p.MP_Sync.route.runId="d84"
+    end
+    S.route.start={e="start",run="d84",dr=true,room="Dream_Intro"}
+    for i,z in ipairs({"H","N","F","Q"}) do
+        local name=i==1 and "Dream_Intro" or "Dream_PostBoss0"..(i-1)
+        for _,p in ipairs(peers) do p.CurrentRun.CurrentRoom={Name=name} end
+        S.selectDream(function() h.CurrentRun.CurrentRoom.NextRoomSet={z} end)
+        step(12)
+        h.MP_Net.sendEvent({e="start",run="d84",dr=true,path="",again=true})
+        step(12)
+        for _,p in ipairs({g,b}) do
+            local sync=p.MP_Sync
+            assert(sync.hostRoute.start.path==("HNFQ"):sub(1,i),"stale update displaced route")
+            sync.refreshDream()
+            assert(p.CurrentRun.MPDreamPath==h.CurrentRun.MPDreamPath and p.CurrentRun.CurrentRoom.NextRoomSet[1]==z,"guest mismatch")
         end
     end
-    h.UseEscapeDoor({}) assert(h.outside==1,"normal door blocked after Dream refusal")
+    local voice={GameStateRequirements={ChanceToPlay=0.5,Other=true}}
+    local args={VoiceLines={GlobalVoiceLines="HypnosPostBossVoiceLines"},OverlayAnim="HypnosOverlay"}
+    local function speech(_,a)
+        assert(a~=args and a.VoiceLines.GameStateRequirements.Other and a.VoiceLines.GameStateRequirements.ChanceToPlay==nil)
+        return true
+    end
+    local played=0
+    for n=1,40 do
+        local results={}
+        for j,p in ipairs(peers) do
+            p.GlobalVoiceLines={HypnosPostBossVoiceLines=voice}
+            p.MP_Sync.route.runId=tostring(n)
+            results[j]=p.MP_Sync.dreamSpeech(speech,{},args) or false
+            p.MP_Sync.route.runId="d84"
+        end
+        assert(results[1]==results[2] and results[2]==results[3])
+        if results[1] then played=played+1 end
+    end
+    assert(played>0 and played<40 and voice.GameStateRequirements.ChanceToPlay==0.5)
+    local boss={Name="O_Boss01",ExitsUnlocked=true,Encounter={Completed=true},UseRecord={}}
+    local run=h.CurrentRun
+    run.CurrentRoom=boss run.EnteredBiomes=2 run.BiomeVisitOrder={"G","O"}
+    h.GameData={FullRunBiomeCount=4} h.RoomSets={Dream={[3]="Dream_PostBoss02"}}
+    h.RoomData.Dream_PostBoss02={Name="Dream_PostBoss02"}
+    local count=0
+    h.thread=function(fn,...) fn(...) end
+    h.CreateRoom=function(room) return room end
+    h.LeaveRoom=function(r,door) assert(door.Room.Name=="Dream_PostBoss02") count=count+1 end
+    assert(not S.dreamBossClear(run,boss))
+    h.MP_Party.down=true
+    boss.Encounter.Completed=false assert(not S.dreamBossClear(run,boss)) boss.Encounter.Completed=true
+    assert(S.dreamFinish(function() error("unexpected pickup") end))
+    local mate={ir=true,fr="old",dp=h.GetRunDepth(run)+1,m="Dream_PostBoss02",t=h.MP_Net.now()}
+    S.remote={[2]=mate}
+    S.dreamFollow() assert(count==0)
+    mate.fr="d84" mate.dn=true S.dreamFollow() assert(count==0)
+    mate.dn=nil S.dreamFollow() S.dreamFollow()
+    assert(count==1 and not boss.UseRecord.DreamPointsDrop and h.MP_Party.down)
     for _,p in ipairs(peers) do p.MP_Net.stop() end
 end
 do
@@ -466,7 +536,7 @@ do
     assert(not g.MP_Net.join("10.0.0.1",27777,"P2") and not g.MP_Net.host(27777,"P2"))
     h.CurrentHubRoom=h.CurrentRun.CurrentRoom g.CurrentHubRoom=g.CurrentRun.CurrentRoom
     assert(g.MP_Net.join("10.0.0.1",27777,"P2")) step(60)
-    assert(h.MP_Net.count()==2,"stale Dream flag blocked lobby in hub")
+    assert(h.MP_Net.count()==2,"stale Dream flag blocked lobby in hub "..tostring(g.MP_Net.status).." "..tostring(h.MP_Net.status))
     g.CurrentHubRoom=nil g.MP_Sync.onMapLoad("F_Combat01")
     assert(not g.MP_Net.role,"loaded Dream remained connected")
     g.CurrentHubRoom=g.CurrentRun.CurrentRoom g.CurrentRun.IsDreamRun=nil

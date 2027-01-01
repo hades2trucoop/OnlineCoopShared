@@ -204,7 +204,13 @@ for _,count in ipairs({2,3,4}) do
         g.MP_Sync.followEris() assert(spawns==0)
         host.er=true host.dp=2 g.MP_Sync.followEris() assert(spawns==0)
         host.dp=3 g.MP_Sync.followEris() g.MP_Sync.followEris()
-        assert(spawns==1 and checked==1,"Eris "..spawns) g.MapState.RoomRequiredObjects[10]=nil
+        assert(spawns==1 and checked==1,"Eris "..spawns)
+        g.CurrentRun.MPDreamParty=true
+        g.MapState.RoomRequiredObjects[10].NextInteractLines=nil
+        g.MP_Sync.dreamEris()
+        assert(checked==2,"Dream Eris lost her dialogue")
+        g.CurrentRun.MPDreamParty=nil checked=checked-1
+        g.MapState.RoomRequiredObjects[10]=nil
         for _,region in ipairs({"H_Intro","I_Intro"}) do
             r.Name=region
             g.RoomData[region]=g.RoomData.G_Intro

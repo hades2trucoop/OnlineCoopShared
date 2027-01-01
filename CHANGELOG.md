@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.9.87]
+
+Everyone needs the same version. Back up your saves before testing.
+
+- Added experimental co-op Dream Dives. Guests follow the host’s region order. Delayed route messages no longer replace newer selections.
+- Dream spectators can follow a confirmed boss clear without collecting a reward. This fixes a case where a fallen host stayed behind after Eris.
+- The party shares the roll for Hypnos to appear after a Dream boss. Individual voice lines can differ.
+- Loading a saved run waits for a connection choice before starting Steam invite listening. Choose **Wait for a friend’s invite** to receive one.
+- Set your party name and browse six groups of settings from the saved-run screen, Crossroads or in-run co-op menu. Changes to your name apply on the next connection.
+- Clarified case switching and Back navigation, and removed the recovery action from the hub.
+
 ## [0.9.81]
 
 Everyone in the party needs this version. A player with another one is now told in the game which version to get.

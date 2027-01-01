@@ -398,6 +398,16 @@ for i=1,3 do
     local m=assert(s[i].MPRun,"no record for "..i)
     assert(m.run==4242 and #m.mates==2 and m.start.bd==3 and m.exits[5] and m.seeds[5]==1005 and m.exits[2]==nil,"bad record "..i)
 end
+do
+    for _,p in ipairs(peers) do
+        local r=p.CurrentRun
+        r.MPDreamParty,r.IsDreamRun,r.MPDreamPath=true,true,"HF"
+        local rec=p.MP_Sync.runRecord()
+        assert(rec.start.dr and rec.start.path=="HF","lost the Dream route")
+        r.MPDreamParty,r.IsDreamRun,r.MPDreamPath=nil,nil,nil
+        assert(not p.MP_Sync.runRecord().start.dr,"a Dream contaminated the next save")
+    end
+end
 -- leaving the lobby and saving in the same room keeps it, going on alone doesn't
 do
     local p=peers[2]

@@ -5,8 +5,8 @@ schemaVersion = "0.0.1"
 [package]
 namespace = "hades2truecoop"
 name = "OnlineCoopShared"
-versionNumber = "0.9.81"
-description = "Play full Hades II runs online with 2 to 4 players over Steam. Same rooms, enemies and bosses, your own boons. Vote on doors, revive friends, reconnect mid-run, play Chaos Trials together. Experimental."
+versionNumber = "0.9.87"
+description = "Hades II online co-op for 2-4 via Steam or LAN. Shared combat, boss phases and curses. Individual builds, voting, revival, reconnects, Chaos Trials and experimental Dream Dives."
 # You must include a source code repository link. Your mod may be taken down if you do not and there are security concerns or issues with it.
 websiteUrl = "https://github.com/hades2trucoop/OnlineCoopShared"
 # If your mod containts content that is not safe for work (such as nudity), you must set `containsNsfwContent` to true.

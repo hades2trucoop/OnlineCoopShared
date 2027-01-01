@@ -42,22 +42,31 @@ press("Decline") assert(not net.steam.offer) net.steam.offer={id="9",name="Selen
 -- the black screen
 sync.hold={peers={[2]={run=7}},rec={run=7}} press("Play alone") assert(B.notes(sync.hold):find("forgotten")) press("Back") press("Play alone") press("Yes, play alone") assert(sync.hold.choice=="alone")
 B.page="main" net.role,net.mySlot,net.players="host",1,{{name="Nyx"},{name="Circe"},{name="Selene"}} p=B.party() assert(p[1].state=="Ready" and p[2].state=="Ready" and p[3].state=="Loading the save")
-sync.ready=1 press("Start without the others") assert(sync.hold.choice=="start") sync.ahead="Circe" assert(not has("Start without the others")) assert(not has("Settings")) sync.hold=nil net.stop()
+sync.ready=1 press("Start without the others") assert(sync.hold.choice=="start") sync.ahead="Circe" assert(not has("Start without the others")) assert(has("Your name") and has("Settings")) sync.hold=nil net.stop()
 -- settings: every one exists, all pages come round, a change waits
-B.page="main" press("Settings") local seen,n={},0 for _=1,5 do for _,r in ipairs(B.rows()) do if r.press and r.text~="Next" and r.text~="Previous" and r.text~="Back" and not seen[r.text] then seen[r.text]=true n=n+1 end end local big=0 for _,r in ipairs(B.rows()) do if not r.small and not r.info and not r.page then big=big+1 end end assert(big<=B.ROWS,"too many rows") for _,r in ipairs(B.rows()) do if r.text=="Next" and r.press then r.press() break end end end assert(n==#B.SETTINGS,n)
+B.page="main" press("Your name") assert(not has("Save").press)
+press("A  B  C  D  E  F") press("A") press("a  b  c  d  e  f") press("b") press("Upper") press("Lower") press("Erase") press("Save") assert(save.PlayerName=="A")
+press("Your name") press("Cancel") assert(save.PlayerName=="A")
+press("Settings") local seen,n={},0
+for _,group in ipairs(B.groups) do
+ press(group[1])
+ for _,r in ipairs(B.rows()) do if r.press and not r.small then assert(not seen[r.text]) seen[r.text]=true n=n+1 end end
+ press("Back")
+end
+assert(n==#B.SETTINGS,n)
 for _,s in ipairs(B.SETTINGS) do assert(save[s[1]]~=nil,s[1]) local v=B.settingText(s) assert(v~=tostring(save[s[1]]),s[1].." has no words for "..tostring(save[s[1]])) end
-assert(has("Next") and not has("Next").press and has("Previous").press) press("Previous") B.first=0 assert(not has("Previous").press) press("Vote on the next door") assert(save.RouteVote==false and live.RouteVote==true and has("Vote on the next door").right=="Off - later")
+press("Doors and voting") press("Vote on the next door") assert(save.RouteVote==false and live.RouteVote==true and has("Vote on the next door").right=="Off - later")
 -- drawn, pressed and closed on the screen
 local n,objects=0,{} local function make(a) n=n+1 objects[n]=a.Name return n end
 for k,f in pairs{CreateScreenObstacle=make,CreateScreenComponent=function(a) a.Id=make(a) return a end,CreateTextBox=function(a) assert(objects[a.Id] and a.Text) end,ModifyTextBox=function(a) assert(objects[a.Id],"gone") end,
  SetScaleX=note"",Teleport=function(a) assert(objects[a.Id],"moved something gone") end,wait=note"wait",SetScale=note"",StopAnimation=note"",SetAnimation=note"",SetScaleY=note"",SetColor=note"",SetAlpha=note"",AttachLua=note"",UseableOn=note"",UseableOff=note"",TeleportCursor=note"",PlaySound=note"",Destroy=function(a) objects[a.Id]=nil end,
  OnScreenOpened=note"opened",OnScreenCloseStarted=note"",OnScreenCloseFinished=note"closed",HandleScreenInput=note"input",thread=function(f,...) f(...) end,notifyExistingWaiters=note"woken",
  ScreenWidth=1920,ScreenHeight=1080,NotifyResultsTable={},ScreenCenterNativeOffsetY=0} do game[k]=f end
-sync.hold={peers={},rec={run=7}} calls={} assert(B.holdOpen() and did"opened" and did"input" and did"listen") assert(not B.holdOpen())
+sync.hold={peers={},rec={run=7}} calls={} assert(B.holdOpen() and did"opened" and did"input" and not did"listen" and net.savedOffline) assert(not B.holdOpen())
 sync.gen=2 clock=clock+1 B.tick() game.MP_LobbyPress=nil B.install(function() end) local scr=B.holding
 game.MP_LobbyOver(scr.Components.MPLobby1) assert(B.view.over==1) game.MP_LobbyPress(scr,scr.Components.MPLobby3) assert(B.page=="alone" and B.view.shown[1].text=="Yes, play alone")
 calls={} game.MP_LobbyPress(scr,scr.Components["MPLobby"..(B.ROWS+1)]) assert(did"wait" and B.page=="main","the small Back does nothing") for i=1,B.ROWS do local r=B.view.rows[i] assert(not B.view.shown[i] or r.y==B.view.place.y+(i-1)*B.view.place.step) end
-B.page="wait" B.paint() assert(B.view.shown[B.ROWS+1].text=="Back" and not B.view.shown[1] and B.view.rows[B.ROWS+1].x==B.view.place.x+B.view.place.w/2,"Back is not in the middle") B.page="main"
+game.MP_LobbyPress(scr,scr.Components.MPLobby2) assert(did"enable" and not net.savedOffline and B.page=="wait") B.paint() assert(B.view.shown[B.ROWS+1].text=="Back" and not B.view.shown[1] and B.view.rows[B.ROWS+1].x==B.view.place.x+B.view.place.w/2,"Back is not in the middle") B.page="main"
 B.holdClose() assert(did"closed" and did"woken" and not next(objects) and not B.view and not next(scr.Components),"something stayed on the screen") sync.hold=nil
 local tray={Name="TraitTrayScreen",Components={},ItemCategories={{Name="x"},{Name=B.TAB}},ActiveCategoryIndex=2} game.MP_LobbyTab(tray) clock=clock+1 B.tick() assert(B.view) tray.ActiveCategoryIndex=1 B.tick() assert(not B.view and not next(objects))
 game.DeepCopyTable=function(t) local c={} for k,v in pairs(t) do c[k]=type(v)=="table" and game.DeepCopyTable(v) or v end return c end game.ScreenData={TraitTrayScreen={ItemCategories={{Name="Boons"}}}}

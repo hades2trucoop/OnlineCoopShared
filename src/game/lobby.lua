@@ -178,6 +178,7 @@ local function leave()
 end
 
 local function hostNow()
+	net.savedOffline=nil
 	net.steam.start("host")
 	B.list = nil
 	go("friends")()
@@ -199,7 +200,7 @@ function pages.main(rows, h)
 	elseif not net.role then
 		if steam then
 			add("Host and invite friends", hostNow)
-			add("Wait for a friend's invite", function() steam.enable() go("wait")() end)
+			add("Wait for a friend's invite", function() net.savedOffline=nil steam.enable() go("wait")() end)
 		else
 			rows[#rows + 1] = { text = "Steam isn't available", info = true }
 		end
@@ -209,10 +210,16 @@ function pages.main(rows, h)
 			local _, ready, ahead = S().holdParty()
 			if not ahead then add(ready > 0 and "Start without the others" or "Start now, others can join later", function() h.choice = "start" end) end
 		end
-		if not h and S().route.runId then add("Recover sync", function() S().requestRecovery = true end) end
+		if not h and not CurrentHubRoom and S().route.runId then add("Recover sync", function() S().requestRecovery = true end) end
 		add(net.isHost() and "Close the lobby" or "Leave the lobby", go("leave"))
 	end
-	if h then add("Play alone", go("alone")) else add("Settings", go("settings")) end
+	if h then add("Play alone", go("alone")) end
+    if not (steam and steam.pending) then
+        add("Your name",function()
+            B.draft="" B.upper=true B.letters=nil go("name")()
+        end,B.clean(stored("PlayerName") or "Melinoe"))
+        add("Settings",go("settings"))
+    end
 end
 
 function pages.friends(rows)
@@ -261,14 +268,50 @@ function pages.leave(rows, h)
 	rows[2] = { text = "Back", press = go("main"), small = true }
 end
 
+B.groups = {
+    {"Doors and voting",1,6}, {"Combat and revival",7,9},
+    {"Enemy difficulty",10,12}, {"Boons",13,14},
+    {"Party display",15,18}, {"Startup and overlay",19,20}
+}
 function pages.settings(rows)
-	B.paged(rows, #B.SETTINGS, function(i)
-		local s = B.SETTINGS[i]
-		local value, later = B.settingText(s)
-		return { text = s[2], right = value .. (later and " - later" or ""), tag = s.restart and "Restart the game" or nil, plain = true, gold = s.host, press = function() B.change(s) end }
-	end, {})
+    for _,group in ipairs(B.groups) do
+        rows[#rows+1]={text=group[1],press=function() B.group=group go("category")() end}
+    end
+    rows[#rows+1]={text="Back",small=2,press=go("main")}
+end
+function pages.category(rows)
+    for i=B.group[2],B.group[3] do
+        local s=B.SETTINGS[i]
+        local value,later=B.settingText(s)
+        rows[#rows+1]={text=s[2],right=value..(later and " - later" or ""),tag=nil,plain=true,gold=s.host,press=function() B.change(s) end}
+    end
+    rows[#rows+1]={text="Back",small=2,press=go("settings")}
 end
 
+-- Reuse the game's focusable menu rows for mouse and controller.
+function pages.name(rows)
+    local function append(c)
+        if #B.draft+#c<=24 then B.draft=B.draft..c B.upper=false end
+        B.letters=nil
+    end
+    if B.letters then
+        for i=1,#B.letters do
+            local ch=B.letters:sub(i,i)
+            if not B.upper then ch=ch:lower() end
+            rows[#rows+1]={text=ch==" " and "Space" or ch,press=function() append(ch) end}
+        end
+        rows[#rows+1]={text="Back",small=2,press=function() B.letters=nil end}
+        return
+    end
+    for _,chars in ipairs({"ABCDEF","GHIJKL","MNOPQR","STUVWX","YZ -_","012345","6789"}) do
+        rows[#rows+1]={text=(B.upper and chars or chars:lower()):gsub(".", "%0  "):sub(1,-3),press=function() B.letters=chars end}
+    end
+    local clean=B.draft:match("^%s*(.-)%s*$")
+    rows[#rows+1]={text=B.upper and "Lower" or "Upper",small=1,press=function() B.upper=not B.upper end}
+    rows[#rows+1]={text="Erase",small=1,press=function() B.draft=B.draft:gsub("[\1-\127\194-\244][\128-\191]*$","") end}
+    rows[#rows+1]={text="Save",small=2,press=clean~="" and function() config.PlayerName=clean B.page="main" end or nil}
+    rows[#rows+1]={text="Cancel",small=2,press=go("main")}
+end
 -- A list longer than the screen has pages: Previous and Next with the number
 -- between them. The rest of the small buttons stands below.
 B.PAGE = 6
@@ -294,10 +337,12 @@ function B.notes(h)
 		return n > 0 and ("%d %s online"):format(n, n == 1 and "friend" or "friends") or nil
 	end
 	if B.page == "alone" then return "You can still host and invite friends later, but the saved party is forgotten." end
-	if B.page == "settings" then
-		return "Changes count after the main menu"
+	if B.page=="name" then return (net.role and "Next connection" or "Party name").." - "..(B.draft~="" and B.draft or "Choose letters") end
+    if B.page=="category" then return B.group[1]..(B.group[2]==19 and " - Restart required" or "") end
+    if B.page == "settings" then
+		return "Reload your save to apply changes"
 	end
-	if B.page == "leave" and h == nil and S().route.runId then return "The run goes on without them." end
+	if B.page == "leave" and h == nil and not CurrentHubRoom and S().route.runId then return "The run goes on without them." end
 	if net.refused and clock() - net.refused.at < 60 and not net.role then return net.refused.why end
 	if net.steam and net.steam.pending then return net.status end
 	return nil
@@ -320,7 +365,7 @@ function B.rows()
 		rows[#rows + 1] = { text = "Decline", press = function() net.steam.offer = nil end, small = 2 }
 		return rows
 	end
-	if (B.page == "settings") and h then B.page = "main" end
+	
 	pages[B.page](rows, h)
 	if B.menu and B.page == "main" then rows[#rows + 1] = { text = "Close", press = B.menuClose, small = true } end
 	return rows
@@ -439,7 +484,7 @@ function B.open(screen, place)
 	end
 	local mid, wide = place.x + place.w / 2, place.w + 60
 	v.note = node("BlankObstacle", mid, place.y - place.step)
-	text(v.note, " ", place.size - 4, GOLD, "Center", 0, wide)
+	text(v.note, " ", place.size - 4, GOLD, "Center", 0, wide, "LatoItalic")
 	v.info = node("BlankObstacle", mid, place.y - (place.lift or 0))
 	text(v.info, " ", place.size + 4, WHITE, "Center", 0, wide)
 	v.trim = picture(place.group, mid, place.y + place.step * 0.5 - (place.lift or 0), "BoonSelectHeader", place.lift and 0.4 or 0.55, 0)
@@ -610,7 +655,7 @@ function B.paint()
 		set(v, r.text, row.text or "", row.soft and SOFT or lit and GREEN or row.gold and GOLD or WHITE)
 		if r.right then set(v, r.right, (row.tag and row.tag .. "   " or "") .. (row.right or ""), row.soft and SOFT or row.plain and WHITE or GOLD) end
 	end
-	if v.tip then set(v, v.tip, B.page == "settings" and "Gold names - the host's setting counts for everyone" or "", SOFT) end
+	if v.tip then set(v, v.tip, B.page == "category" and "Gold names - the host's setting counts for everyone" or "", SOFT) end
 	local party = B.party()
 	set(v, v.head, #party > 0 and "Party" or "", WHITE)
 	if v.lined ~= (#party > 0) then v.lined = #party > 0 SetAlpha({ Id = v.line, Fraction = v.lined and 1 or 0, Duration = 0.1 }) end
@@ -671,12 +716,14 @@ function B.holdOpen()
 	B.holding = screen
 	B.open(screen, B.holdPlace())
 	thread(function() HandleScreenInput(screen) end)
-	-- an invite can only be seen once the mod listens for one
-	if net.steam and net.steam.listen and not net.role then S().guard("listen", net.steam.listen) end
-	return true
+	-- Stay offline while restoring a save until the player picks a transport.
+    -- A passive Steam startup here can stall the game before a LAN join.
+    net.savedOffline = not net.role and not (net.steam and net.steam.pending) or nil
+    return true
 end
 
 function B.holdClose()
+    net.savedOffline=nil
 	local screen = B.holding
 	if not screen then return end
 	B.holding = nil
@@ -767,7 +814,8 @@ end
 -- Back: first out of a page, then out of the menu.
 function B.menuKey(control)
 	if B.menu and B.page ~= "main" and control == "Cancel" and not B.offer() then
-		B.page, B.first = "main", 0
+        if B.page=="name" and B.letters then B.letters=nil
+        else B.page, B.first = B.page=="category" and "settings" or "main", 0 end
 		B.paint()
 	else
 		B.menuClose()

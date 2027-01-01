@@ -4337,6 +4337,7 @@ local function startHostRoute(room)
 	spec.bd = type(vows) == "table" and tonumber(vows.BossDifficultyShrineUpgrade) or 0
 	spec.e = "start"
 	spec.tb = MP_Trials and MP_Trials.current() or nil
+    if CurrentRun and CurrentRun.MPDreamParty then spec.dr=true spec.path=CurrentRun.MPDreamPath end
 	spec.run = runId
 	Sync.route.start = spec
 	Net.sendEvent(copyMsg(spec))
@@ -4356,7 +4357,18 @@ end
 
 function Sync.chooseStartingRoom(base, ...)
 	-- Called elsewhere too (DreamRunLogic.lua:57). Only a new run gets a new route.
-	if not Sync.startingRun then return base(...) end
+	if not Sync.startingRun then
+        local run,args=...
+        if run and run.MPDreamParty and not Net.isHost() and Sync.dreamIndex(run.CurrentRoom) then
+            local spec=exitFor(depth())
+            if spec and type(spec.room)=="string" and args and spec.room:sub(1,2)==args.StartingBiome.."_" and RoomData[spec.room] then
+                local room=CreateRoom(RoomData[spec.room],args)
+                if room and spec.rew then guard("dreamReward",giveReward,room,spec,{old=room.ChosenRewardType==spec.rew and room or nil}) end
+                return room
+            end
+        end
+        return base(...)
+    end
 	Sync.choseStart = true
 	if not Net.isActive() or Sync.dreamBlock() then
 		newRoute(nil)
@@ -4398,6 +4410,7 @@ end
 
 -- Runs that skip ChooseStartingRoom (StartOver with a StartingRoomName, like bounties).
 function Sync.afterStartNewRun()
+    if Sync.dreamStarting and CurrentRun and CurrentRun.IsDreamRun then CurrentRun.MPDreamParty=true end
 	local b = Sync.startDepth
 	Sync.startDepth = nil
 	if b and CurrentRun then
@@ -4689,7 +4702,14 @@ end
 
 local function handleEvent(from, msg)
 	local e = msg.e
-	if e == "dreamBlocked" then Sync.dreamNotice() return end
+	if e=="dreamTaken" then
+        local room=CurrentRun and CurrentRun.CurrentRoom
+        if room and CurrentRun.MPDreamParty and msg.run==Sync.route.runId and msg.d==depth() and msg.rn==room.Name and Net.players[from] then
+            Sync.dreamProof,Sync.dreamWitness=room,from
+        end
+        return
+    end
+    if e == "dreamBlocked" then Sync.dreamNotice() return end
 	if EVENTS[e] then EVENTS[e](from, msg) return end
 	if e=="bossGate" or e=="bossSnapshot" or e=="roomSnapshot" or e=="retryRoom" or e=="finishedRoom" or e=="bossHp" then Sync.checkEvent(from,msg)
     elseif e == "anim" then
@@ -4804,6 +4824,7 @@ local function handleEvent(from, msg)
 	elseif e == "start" and from == 1 and not Net.isHost() then
 		msg.at = now()
 		local hr = Sync.hostRoute
+        if not Sync.acceptDreamStart(hr.runId==msg.run and hr.start,msg) then return end
         if not msg.again and not msg.mid and hr.runId==msg.run and not hr.start then hr.freshAt=now() end
         if hr.runId ~= msg.run then
             newHostRoute(msg.run, msg)
@@ -5072,6 +5093,10 @@ function Sync.runRecord()
 	if #names == 0 then return nil end
 	table.sort(names)
 	local rec = { v = 1, run = run, start = deepCopy(src.start), mates = names, me = playerName(me()) }
+    -- Save the locally reached path, not a future region already sent by a faster host.
+    if CurrentRun and CurrentRun.IsDreamRun and CurrentRun.MPDreamParty then
+        rec.start.dr,rec.start.path=true,CurrentRun.MPDreamPath
+    end
 	for _, k in ipairs({ "exits", "encs", "seeds", "flips", "doors", "doorsDone", "cages" }) do
 		rec[k] = {}
 		for at, v in pairs(src[k] or {}) do
@@ -5169,6 +5194,10 @@ end
 -- Everyone goes on: what the others said about their saves counts until their
 -- first positions arrive, so enemy health and waiting are right from the start.
 local function holdEnd(h)
+    if h.rec.start and h.rec.start.dr and CurrentRun and CurrentRun.IsDreamRun then
+        CurrentRun.MPDreamParty=true
+        if Sync.dreamIndex(CurrentRun.CurrentRoom) then Sync.applyDream(CurrentRun,h.rec.start.path) end
+    end
 	if MP_Vows and h.rec.start and h.rec.start.vows then MP_Vows.enter(h.rec.start) end
 	for slot, p in pairs(h.peers) do
 		if p.run == h.rec.run then
@@ -5213,7 +5242,8 @@ function Sync.holdStep(h)
 	if h.choice == "alone" or (cfg().EnableOverlayUI == false and now() - h.started > 120) then
 		CurrentRun.MPRun = nil
 		Sync.hold = nil
-		logLine("Playing the saved co-op run alone")
+		if CurrentRun.IsDreamRun then CurrentRun.MPDreamParty=nil end
+        logLine("Playing the saved co-op run alone")
 		return false
 	end
 	if not Net.isActive() then
@@ -5955,6 +5985,7 @@ function Sync.adoptRun()
 	spec.bd = type(vows) == "table" and tonumber(vows.BossDifficultyShrineUpgrade) or 0
 	spec.e, spec.run, spec.d, spec.mid = "start", runId, d, true
 	spec.tb = MP_Trials and MP_Trials.current() or nil
+    if CurrentRun and CurrentRun.MPDreamParty then spec.dr=true spec.path=CurrentRun.MPDreamPath end
 	Sync.route.start = spec
 	Sync.onStartRoom(room)
 	Sync.room.wonSent = true
@@ -5967,7 +5998,7 @@ end
 
 local lastBring, joinNote = 0, 0
 function Sync.bringFriends()
-	if Sync.dreamBlock() then return end
+	if Sync.dreamBlock() or CurrentRun and CurrentRun.MPDreamParty then return end
 	if not Net.isHost() or not Net.isActive() or Sync.hold or not inRun() or CurrentRun.Hero.IsDead then return end
 	local out = Sync.outsiders()
 	if #out == 0 then Sync.joiningSince = nil return end
@@ -6126,7 +6157,11 @@ local bringNote = 0
 function Sync.followBring()
 	if Net.isHost() or Sync.hold or not online() then return end
 	local b = Sync.freshBring()
-	if not b then return end
+    if not b then return end
+    local start=Sync.hostRoute.start
+    if start and start.dr then
+        if not CurrentRun or not CurrentRun.MPDreamParty or Sync.route.runId~=b.run then return end
+    elseif CurrentRun and CurrentRun.IsDreamRun and not CurrentHubRoom then return end
 	local t = now()
 	if not inRun() then
 		if t - bringNote > 15 then
@@ -6245,7 +6280,7 @@ function Sync.entranceEris(base,source,args,...)
     logLine(room.Name.." Eris encounter: "..(Net.isHost() and "host" or "guest"))
     local result=table.pack(base(source,args,...))
     -- A late arrival missed CheckConversations during the map's initial setup.
-    if (room.MPErisRequested or room.ExitsUnlocked) and CurrentRun.CurrentRoom==room and MapState then
+    if (room.MPErisRequested or room.ExitsUnlocked or CurrentRun.MPDreamParty) and CurrentRun.CurrentRoom==room and MapState then
         for _,npc in pairs(MapState.RoomRequiredObjects or {}) do
             if npc.Name=="NPC_Eris_01" and not npc.InUse and not npc.NextInteractLines then
                 CheckAvailableTextLines(npc)
@@ -6257,6 +6292,21 @@ function Sync.entranceEris(base,source,args,...)
     return table.unpack(result,1,result.n)
 end
 
+-- The first Dream's Eris may be registered before dialogue becomes available.
+-- Refresh only a required idle NPC, never a conversation in progress.
+function Sync.dreamEris()
+    local room=CurrentRun and CurrentRun.CurrentRoom
+    if not room or not CurrentRun.MPDreamParty or not room.MPErisSeen or room.Leaving
+        or not MapState or Sync.loading or Sync.settingUpNow() or Sync.talking()
+        or (room.MPErisRetry or 0)>now() then return end
+    room.MPErisRetry=now()+2
+    for _,npc in pairs(MapState.RoomRequiredObjects or {}) do
+        if npc.Name=="NPC_Eris_01" and not npc.InUse and not npc.NextInteractLines and not npc.IsDead then
+            CheckAvailableTextLines(npc)
+            if npc.NextInteractLines then SetAvailableUseText(npc) end
+        end
+    end
+end
 function Sync.followEris()
     local room=CurrentRun and CurrentRun.CurrentRoom
     if not Sync.erisRoom(room) or room.Leaving or room.MPErisSeen or room.MPErisRequested
@@ -6290,6 +6340,7 @@ function Sync.tick()
 	Net.pump()
 	if Net.mySlot then Sync.slot = Net.mySlot end
 	Sync.processInbox()
+    if CurrentRun and CurrentRun.MPDreamParty then guard("dream",Sync.refreshDream) guard("dreamFollow",Sync.dreamFollow) end
 	if Net.isActive() then
 		-- held rooms have no hero yet
 		if not Sync.hold then guard("sendState", sendLocalState) end
@@ -6312,6 +6363,7 @@ function Sync.tick()
 	end
 	guard("party", MP_Party.tick)
     guard("followEris", Sync.followEris)
+    guard("dreamEris",Sync.dreamEris)
     guard("checkpoints",Sync.checkTick,t)
     guard("bossHealth",Sync.healthWatch,t)
     guard("wait sign",MP_Party.waitSign,Sync.waitText(t))
@@ -6411,6 +6463,8 @@ function Sync.keepsTime(name)
 end
 
 function Sync.onMapLoad(name)
+    Sync.dreamAwait,Sync.dreamProof,Sync.dreamWitness=nil,nil,nil
+    Sync.dreamLeaving=nil
 	if MP_Trials then MP_Trials.recover() end
 	if MP_Vows then MP_Vows.resume() end
 	Sync.enteringDream = nil
@@ -6703,35 +6757,194 @@ local function counted(name)
 	end)
 end
 
--- A Dream chooses each region locally. Keep solo Dreams out of the shared
--- route, including invites that finish while the entrance animation runs.
+-- Dream Dive. Only the host rolls the native biome pool. Each crossroads
+-- has its own immutable choice, so a late packet can't advance another leg.
 function Sync.dreamBlock()
-	if Sync.enteringDream or (CurrentRun and CurrentRun.IsDreamRun and not CurrentHubRoom) then
-		return "Dream runs aren't available in co-op yet"
-	end
+    if Sync.enteringDream or (CurrentRun and CurrentRun.IsDreamRun and not CurrentHubRoom and not CurrentRun.MPDreamParty and not Sync.dreamStarting) then
+        return "Start a shared Dream together at the Crossroads"
+    end
 end
-
 function Sync.dreamNotice()
-	notify("Dream runs aren't available in co-op yet", "dream")
+    notify("Meet at the Dream gate after the host starts a Dream Dive","dream")
+end
+function Sync.dreamDoor(base,usee,...)
+    local shared=Net.isActive() and (not Net.isHost() or Net.count()>1)
+    if Net.isReconnecting() or shared and (cfg().FollowHostRoute==false or not Net.isHost() and
+        (not followHostStart() or not Sync.hostRoute.start.dr or Sync.hostRoute.start.mid or
+        (Sync.remote[1] and (Sync.remote[1].dp or 0)>1) or Sync.escapeBlockReason())) then
+        Sync.dreamNotice()
+        if type(usee)=="table" and usee.ObjectId then pcall(UseableOn,{Id=usee.ObjectId}) end
+        return
+    end
+    if not shared and Net.role=="client" then Net.stop() end
+    Sync.dreamStarting,Sync.enteringDream=shared,not shared
+    local result=table.pack(base(usee,...))
+    Sync.dreamStarting,Sync.enteringDream=nil,nil
+    return table.unpack(result,1,result.n)
 end
 
-function Sync.dreamDoor(base, usee, ...)
-	if Net.isReconnecting() or (Net.isActive() and (not Net.isHost() or Net.count() > 1)) then
-		Sync.dreamNotice()
-		Net.sendEvent({ e = "dreamBlocked" })
-		if type(usee) == "table" and usee.ObjectId then pcall(UseableOn, { Id = usee.ObjectId }) end
-		return
-	end
-	-- A join in progress has no assigned slot yet. Cancel it before the
-	-- transition, otherwise its welcome can arrive after the door opens.
-	if Net.role == "client" then Net.stop() end
-	Sync.enteringDream = true
-	local result = table.pack(base(usee, ...))
-	Sync.enteringDream = nil
-	return table.unpack(result, 1, result.n)
+function Sync.dreamIndex(room)
+    return room and ({Dream_Intro=1,Dream_PostBoss01=2,Dream_PostBoss02=3,Dream_PostBoss03=4})[room.Name]
+end
+-- A spectator cannot collect the pickup that normally starts a Dream transfer.
+-- Keep the original reward record untouched and follow only a confirmed clear.
+function Sync.dreamSpeech(base,source,args,...)
+    local run=CurrentRun
+    local room=run and run.CurrentRoom
+    if not (room and run.MPDreamParty and Sync.route.runId and room.Name and room.Name:match("^Dream_PostBoss%d+$")
+        and args and args.OverlayAnim=="HypnosOverlay" and args.VoiceLines and args.VoiceLines.GlobalVoiceLines=="HypnosPostBossVoiceLines") then
+        return base(source,args,...)
+    end
+    local lines=GlobalVoiceLines and GlobalVoiceLines.HypnosPostBossVoiceLines
+    local req=lines and lines.GameStateRequirements
+    if not req or type(req.ChanceToPlay)~="number" then return base(source,args,...) end
+    -- Only share the appearance roll. Local dialogue eligibility, mute and subtitles stay native.
+    local roll=Sync.stir(Sync.hashText(tostring(Sync.route.runId).."|"..room.Name.."|Hypnos"))%1000000
+    local play=roll<req.ChanceToPlay*1000000
+    logLine("Dream Hypnos "..room.Name.." "..tostring(play))
+    if not play then return end
+    local nextArgs=copyMsg(args)
+    local pool=copyMsg(lines)
+    pool.GameStateRequirements=copyMsg(req)
+    pool.GameStateRequirements.ChanceToPlay=nil
+    nextArgs.VoiceLines=pool
+    return base(source,nextArgs,...)
+end
+function Sync.dreamBossClear(run,room)
+    return run and run.MPDreamParty and run.IsDreamRun and room and room.ExitsUnlocked
+        and room.Name and room.Name:match("^[FGHINOPQ]_Boss%d+$")
+        and room.Encounter and room.Encounter.Completed and not (room.UseRecord or {}).DreamPointsDrop
+        and MP_Party.down and Sync.route.runId and Net.isActive()
+end
+function Sync.dreamFinish(base,...)
+    local run=CurrentRun
+    local room=run and run.CurrentRoom
+    if Sync.dreamBossClear(run,room) then
+        Sync.dreamAwait=room
+        return true
+    end
+    if run and run.MPDreamParty and room and (room.UseRecord or {}).DreamPointsDrop and not MP_Party.down then
+        send({e="dreamTaken",run=Sync.route.runId,d=depth(),rn=room.Name})
+    end
+    return base(...)
+end
+function Sync.dreamFollow()
+    local run,room=CurrentRun,Sync.dreamAwait
+    if not room or not run or run.CurrentRoom~=room or not Sync.dreamBossClear(run,room) then return end
+    local leg=run.EnteredBiomes
+    if not leg or not run.BiomeVisitOrder or not run.BiomeVisitOrder[leg] then return end
+    local final=leg==GameData.FullRunBiomeCount
+    local dest=RoomSets.Dream[leg+1]
+    if not final and not (dest and RoomData[dest]) then return end
+    for slot,r in pairs(Sync.remote) do
+        if Net.players[slot] and r.ir and not r.dn and not r.dead and r.fr==runTag() and now()-(r.t or 0)<Sync.DOOR_WAIT_HEARD
+            and ((Sync.dreamProof==room and Sync.dreamWitness==slot) or (dest and r.dp==depth()+1 and r.m==dest)) then
+            Sync.dreamAwait=nil
+            logLine("Following party after Dream boss "..room.Name)
+            if final then thread(EndDreamRunPresentation) else
+                run.PrevDreamBiome=run.BiomeVisitOrder[leg]
+                room.ExitFunctionName="DreamRunRoomExitPresentation"
+                thread(LeaveRoom,run,{Room=CreateRoom(RoomData[dest])})
+            end
+            return
+        end
+    end
+end
+function Sync.validDreamPath(path)
+    if type(path)~="string" or #path>4 or path:find("[^FGHINOPQ]") or path:find("^[FN]") then return false end
+    for i=2,#path do if path:sub(1,i-1):find(path:sub(i,i),1,true) then return false end end
+    return true
+end
+function Sync.acceptDreamStart(old,msg)
+    if old and old.dr and not msg.dr then return false end
+    if not msg.dr then return true end
+    local path=msg.path
+    if path==nil then path="" end
+    if not Sync.validDreamPath(path) then return false end
+    local prev=old and old.dr and old.path or ""
+    return path:sub(1,#prev)==prev
+end
+function Sync.applyDream(run,path)
+    local room=run.CurrentRoom
+    local leg=Sync.dreamIndex(room)
+    if not leg or not Sync.validDreamPath(path) or #path<leg then return false end
+    local seen,pool={},{}
+    for i=1,leg do
+        local k=path:sub(i,i)
+        seen[k]=true
+    end
+    local prev=run.MPDreamPath or ""
+    if path:sub(1,math.min(#prev,leg))~=prev:sub(1,leg) then return false end
+    for k in ("GHIOPQFN"):gmatch(".") do if not seen[k] then pool[#pool+1]=k end end
+    run.MPDreamPath=path:sub(1,leg)
+    room.NextRoomSet={path:sub(leg,leg)}
+    run.DreamBiomePool=pool
+    if leg==1 then GameState.LastDreamStartingBiome=path:sub(1,1) end
+    return true
+end
+function Sync.selectDream(base,source,args)
+    local run=CurrentRun
+    local room=run and run.CurrentRoom
+    local leg=Sync.dreamIndex(room)
+    if not leg or not run.MPDreamParty or not Sync.route.runId then return base(source,args) end
+    local path=run.MPDreamPath or ""
+    if #path>=leg then Sync.applyDream(run,path) return end
+    if Net.isHost() then
+        base(source,args)
+        local pick=room.NextRoomSet and room.NextRoomSet[1]
+        if not pick or #path~=leg-1 then return end
+        run.MPDreamPath=path..pick
+        local start=Sync.route.start
+        if start then
+            start.dr,start.path=true,run.MPDreamPath
+            local m=copyMsg(start) m.again=true Net.sendEvent(m)
+        end
+        logLine("Dream route "..run.MPDreamPath)
+    else
+        Sync.refreshDream()
+    end
+end
+function Sync.refreshDream()
+    local run,hr=CurrentRun,Sync.hostRoute
+    if not run or not run.MPDreamParty or Net.isHost() or not hr or not hr.start or not hr.start.dr or hr.runId~=Sync.route.runId then return end
+    local leg=Sync.dreamIndex(run.CurrentRoom)
+    if leg and #(run.MPDreamPath or "")<leg and Sync.applyDream(run,hr.start.path) then logLine("Following Dream route "..run.MPDreamPath) end
+end
+function Sync.enterDream(base,source,args)
+    local run=CurrentRun
+    local room=run and run.CurrentRoom
+    if not room or not run.MPDreamParty or not Sync.route.runId then return base(source,args) end
+    if Sync.dreamLeaving==room then return end
+    Sync.dreamLeaving=room
+    if not Net.isHost() then
+        local retry=now()+4
+        while CurrentRun==run and run.CurrentRoom==room and (Net.isActive() or Net.isReconnecting()) do
+            Sync.refreshDream()
+            if room.NextRoomSet and room.NextRoomSet[1] and exitFor(depth()) then break end
+            if Net.isActive() and now()>=retry then
+                retry=now()+5
+                send({e="retryRoom",tag=runTag()})
+            end
+            Sync.showWaitUntil=now()+0.4
+            wait(0.1)
+        end
+        if CurrentRun~=run or run.CurrentRoom~=room then Sync.dreamLeaving=nil return end
+        if not exitFor(depth()) then
+            Sync.dreamLeaving=nil
+            if Net.isActive() or Net.isReconnecting() then return end
+            run.MPDreamParty=nil
+            if not room.NextRoomSet or not room.NextRoomSet[1] then SelectNextDreamBiome(source,{}) end
+        end
+    end
+    return base(source,args)
 end
 
 local function gateRunStart(base, usee, ...)
+    if not Net.isHost() and Net.isActive() and followHostStart() and Sync.hostRoute.start.dr then
+        Sync.dreamNotice()
+        if usee and usee.ObjectId then pcall(UseableOn,{Id=usee.ObjectId}) end
+        return
+    end
 	local reason = guard("escapeBlock", Sync.escapeBlockReason)
 	if reason then
 		notify(reason, "escape")
@@ -7643,6 +7856,10 @@ function Sync.installHooks()
 	end)
 	hook("UseEscapeDoor", gateRunStart)
 	hook("UseDreamRunDoor", Sync.dreamDoor)
+    if HadesSpeakingPresentation then hook("HadesSpeakingPresentation",Sync.dreamSpeech) end
+    if CheckDreamBiomeCompletion then hook("CheckDreamBiomeCompletion",Sync.dreamFinish) end
+    if SelectNextDreamBiome then hook("SelectNextDreamBiome",Sync.selectDream) end
+    if EnterNextDreamBiome then hook("EnterNextDreamBiome",Sync.enterDream) end
 	hook("LeaveRoom", function(base, currentRun, door, ...)
 		guard("onLeaveRoom", Sync.onLeaveRoom, currentRun, door)
 		-- LeaveRoom yields in its exit presentation, then chooses the next

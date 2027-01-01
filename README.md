@@ -1,49 +1,22 @@
 # Online Co-op Shared
 
-Play full Hades II runs with 2 to 4 players, over private Steam lobbies and invites. Everyone fights the same enemies and bosses in the same rooms, and builds their own Melinoë.
+Take **2–4 players** through the Underworld to Chronos or across the Surface to Typhon. Trap enemies in your Cast while a friend attacks, vote on the next god, then pick different boons from the same reward.
 
-Experimental, unofficial fan mod. Windows, Steam version of the game.
+**Windows · Hades II on Steam · Experimental fan mod**  
+Back up your saves before playing. You'll find them in `C:\Users\<username>\Saved Games\Hades II`.
 
-**Make a backup copy of your save files before you use mods. On Windows, the save files are in `C:\Users\<username>\Saved Games\Hades II`.**
+## What happens in a run
 
-## Features
+- **Fight together.** The mod synchronizes enemy positions, attacks, damage, summons and boss phases. Boss fights wait for the party to finish dialogue. Enemy health can scale with party size.
+- **Combine builds.** Share Casts and effects like Weak, Daze and Freeze. Allies including Artemis, Heracles, Icarus and Nemesis contribute to the fight. Inspect teammates’ boons and Arcana, then compare results after the run.
+- **Choose your route.** Vote by majority, require agreement or let the host decide. Each player rolls their own boon choices and shops independently.
+- **Stay in the run.** Spectate surviving teammates if you fall. A friend can buy a Revive Token from Charon and choose whom to bring back. Reconnect after a drop or resume a shared save later, even with a different host.
+- **Play special encounters.** Tackle Ephyra, the ships of Thessaly, Oceanus trapdoors, Fields cages, Infernal Troves and Chaos gates. Vote on Charon’s Zagreus contract when everyone qualifies.
+- **Try Chaos Trials.** Fixed and random Trials require everyone to have access. Random Trials roll individual loadouts with the host’s Vows. Your unlocks determine Fear credit.
 
-**A co-op menu in the game**
+Use the **Co-op** menu at the Crossroads or in the boon screen to invite Steam friends, accept invites, check the party and adjust settings. Direct IP and LAN are also supported. 
 
-- Host, invite Steam friends, answer invites and see who is in the party, in a menu in the game's own look. It opens with one key in the Crossroads and from the boon screen during a run.
-- An invite shows as a small card in the game, with Accept and Decline.
-- The mod's settings are in the same menu.
-- A player with another version of the mod is told which one to get.
-
-**One fight for everyone**
-
-- Enemies, bosses and their attacks are the same on every screen. Every player's hits count, and health stays in step.
-- Bosses wait until everyone is there and change stages together. A player who arrives late catches up.
-- Artemis, Heracles, Icarus and Nemesis fight for the whole party.
-- Curses, casts and boons that react to them work together across the party.
-- Enemy health grows with the size of the party.
-
-**Your own build, one route**
-
-- Everyone has their own boons, rewards and shops.
-- Everyone votes on the next door. The most votes win, a tie is drawn by lot. The host can change that rule.
-- See your friends' boons and arcana in your boon screen, and the party's results after the run.
-
-**Nobody is out for good**
-
-- If you fall, you watch the others. A Revive Token from Charon's shop brings a fallen friend back.
-- If your connection drops, the mod reconnects you to the run.
-- Shared runs can be continued another day. A waiting screen shows who is ready and who is still missing, and a different player can host than last time.
-
-**Both routes, special rooms included**
-
-- Underworld and surface, from the first room to Chronos and Typhon.
-- City of Ephyra, the ships in the Rift of Thessaly, the locked trapdoors in Oceanus, the cages in the Fields of Mourning, Infernal Troves, and Chaos gates bought at a Well of Charon.
-- Fixed and random Chaos Trials. Everyone needs to unlock the selected Trial. Random Trials roll each player's equipment separately.
-- The host sets the party's Vows. Your own unlocks still determine Fear credit.
-- Vote on Charon's Zagreus contract when everyone has access.
-
-Dream runs are solo only for now. Direct IP / LAN is there as an alternative to Steam.
+**Experimental Dream Dives.** Form the party before entering, then let the host use the Dream gate first. Everyone needs the gate unlocked. The host sets the region order. Fallen teammates can follow the party after a boss clear without automatically receiving Dream Points. Dialogue and story eligibility can differ between saves.
 
 ## Install
 
@@ -62,19 +35,19 @@ Every player needs their own copy of the game and the same version of this mod.
 3. The invite shows in the friend's game. They press the key it names and choose `Accept`. Accepting in Steam works, too.
 4. Start the run. During a run the menu is behind the `Co-op` tab of the boon screen.
 
-To continue a shared run another day, everyone loads the save they played with. The game waits on a black screen with the same menu until the party is back.
+To continue a shared run another day, everyone loads the save they played with. The game waits on a black screen with the same menu until the party is back. On this screen, guests should select **Wait for a friend’s invite** before the host invites them.
 
 Only play with people you trust. Direct IP / LAN is in the Hell2Modding menu (usually the `Insert` key) under `Online Co-op`. For it, the host's UDP port 27777 has to be reachable.
 
 ## Settings
 
-The common ones are in the co-op menu. A change counts the next time you load a save from the main menu. All of them are in the mod's config file (`Config editor` in r2modman), for example:
+Choose **Your name** before connecting or set a new name for your next connection. **Settings** groups doors, combat, difficulty, boons, party display and startup options. Reload your save to apply gameplay changes. Startup and overlay changes need a restart. All of them are in the mod's config file (`Config editor` in r2modman), for example:
 
 - `RouteVote`, `RouteVoteRule`: vote on doors, and how a vote is decided
 - `ScaleEnemyHealth`, `EnemyHealthPerExtraPlayer`: enemy health for bigger parties
 - `ReviveTokens`, `ReviveTokenCost`: revive tokens and their price
 - `ShowOtherShots`, `PlayerOpacity`, `ShowHud`: what you see of the others
-- `PlayerName`: the name for Direct IP / LAN
+- `PlayerName`: your party alias for Steam and LAN
 
 ## Good to know
 

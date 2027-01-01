@@ -23,7 +23,7 @@
 local Net = {}
 
 Net.PROTOCOL = 627          -- bump when peers on different versions can't play together
-Net.MOD_VERSION = "0.9.81"
+Net.MOD_VERSION = "0.9.87"
 Net.MAX_PLAYERS = 4
 Net.DEFAULT_PORT = 27777
 Net.TIMEOUT = 30          -- seconds of silence before a peer is dropped
@@ -304,7 +304,7 @@ local function hostHandle(msg, ip, port)
 		end
 		local blocked = Net.partyBlock and Net.partyBlock()
 		if blocked then
-			udp:sendto(Codec.encode({ t = "reject", why = blocked }), ip, port)
+			udp:sendto(Codec.encode({ t = "reject", cn = msg.cn, why = blocked }), ip, port)
 			return
 		end
 		local cn = tonumber(msg.cn)
@@ -437,6 +437,8 @@ local function clientHandle(msg, ip, port)
 	elseif t == "gone" then
 		if Net.mySlot then startRejoin("dropped") end
 	elseif t == "reject" then
+        -- A delayed refusal from an earlier attempt must not cancel a fresh join.
+        if msg.cn and links[1] and msg.cn~=links[1].sid then return end
 		Net.stop(true)
 		local why = tostring(msg.why):sub(1, 200)
 		-- 0.1.4 and older hosts only name their protocol number
@@ -684,7 +686,7 @@ function Net.hostPing()
 end
 
 function Net.pump()
- if Net.steam then Net.steam.tick() end
+ if Net.steam and (not Net.savedOffline or Net.steam.pending or Net.viaSteam) then Net.steam.tick() end
 	if not udp then return end
 	local t = now()
 
